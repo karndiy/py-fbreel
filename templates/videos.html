@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Videos · Reel Downloader{% endblock %}
+{% block title %}{{ _('Videos') }} · Reel Downloader{% endblock %}
 
 {% block styles %}
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
@@ -31,30 +31,30 @@
 {% endblock %}
 
 {% block content %}
-  <h1>🎬 Videos</h1>
+  <h1>🎬 {{ _('Videos') }}</h1>
 
   {% if total %}
   <form class="filters" id="filters" method="get" action="{{ url_for('videos') }}" role="search">
     <div class="search">
-      <input type="search" name="q" id="q" value="{{ filters.q or '' }}" placeholder="Search title, URL or ID..."
-             aria-label="Search videos" autocomplete="off">
+      <input type="search" name="q" id="q" value="{{ filters.q or '' }}" placeholder="{{ _('Search title, URL or ID...') }}"
+             aria-label="{{ _('Search videos') }}" autocomplete="off">
     </div>
-    <select name="period" aria-label="Date">
-      {% for val, label in [('all', 'Any time'), ('today', 'Today'), ('7d', 'Last 7 days'), ('30d', 'Last 30 days')] %}
+    <select name="period" aria-label="{{ _('Date') }}">
+      {% for val, label in [('all', _('Any time')), ('today', _('Today')), ('7d', _('Last 7 days')), ('30d', _('Last 30 days'))] %}
         <option value="{{ val }}" {{ 'selected' if (filters.period or 'all') == val }}>{{ label }}</option>
       {% endfor %}
     </select>
-    <select name="sort" aria-label="Sort">
-      {% for val, label in [('newest', 'Newest first'), ('oldest', 'Oldest first'), ('largest', 'Largest'),
-                            ('smallest', 'Smallest'), ('title', 'Title A–Z')] %}
+    <select name="sort" aria-label="{{ _('Sort') }}">
+      {% for val, label in [('newest', _('Newest first')), ('oldest', _('Oldest first')), ('largest', _('Largest')),
+                            ('smallest', _('Smallest')), ('title', _('Title A–Z'))] %}
         <option value="{{ val }}" {{ 'selected' if (filters.sort or 'newest') == val }}>{{ label }}</option>
       {% endfor %}
     </select>
-    <noscript><button type="submit">Apply</button></noscript>
+    <noscript><button type="submit">{{ _('Apply') }}</button></noscript>
   </form>
   <div class="summary">
-    <span>Showing {{ items|length }} of {{ total }} video{{ 's' if total != 1 }}</span>
-    {% if filters %}<a class="btn" href="{{ url_for('videos') }}">✕ Clear filters</a>{% endif %}
+    <span>{{ _n('Showing {shown} of {n} video', 'Showing {shown} of {n} videos', total, shown=items|length) }}</span>
+    {% if filters %}<a class="btn" href="{{ url_for('videos') }}">✕ {{ _('Clear filters') }}</a>{% endif %}
   </div>
   {% endif %}
 
@@ -70,7 +70,7 @@
             <span class="size">{{ v.filesize | filesize }}</span>
           </div>
           <div class="meta">
-            <div class="t">{{ v.title or 'Facebook Reel' }}</div>
+            <div class="t">{{ v.title or _('Facebook Reel') }}</div>
             <div class="muted">{{ v.created_at[:10] }}</div>
           </div>
         </a>
@@ -78,11 +78,11 @@
     </div>
   {% elif total %}
     <div class="card empty">
-      No videos match your filters. <a href="{{ url_for('videos') }}">Clear filters</a>
+      {{ _('No videos match your filters.') }} <a href="{{ url_for('videos') }}">{{ _('Clear filters') }}</a>
     </div>
   {% else %}
     <div class="card empty">
-      No videos yet. <a href="{{ url_for('index') }}">Download a reel</a> to get started.
+      {{ _('No videos yet.') }} <a href="{{ url_for('index') }}">{{ _('Download a reel to get started') }}</a>
     </div>
   {% endif %}
 {% endblock %}

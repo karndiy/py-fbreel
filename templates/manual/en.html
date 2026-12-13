@@ -1,0 +1,164 @@
+  <div class="layout">
+    <nav class="toc card" aria-label="Contents">
+      <strong>Contents</strong>
+      <ol>
+        <li><a href="#start">Getting started</a></li>
+        <li><a href="#download">Download reels</a></li>
+        <li><a href="#upload">Upload a list</a></li>
+        <li><a href="#queue">Queue &amp; cancel</a></li>
+        <li><a href="#history">History, retry &amp; delete</a></li>
+        <li><a href="#videos">Videos &amp; player</a></li>
+        <li><a href="#dashboard">Dashboard</a></li>
+        <li><a href="#ai">AI / MCP</a></li>
+        <li><a href="#settings">Settings</a></li>
+        <li><a href="#themes">Themes &amp; language</a></li>
+        <li><a href="#docker">Docker</a></li>
+        <li><a href="#trouble">Troubleshooting</a></li>
+      </ol>
+    </nav>
+
+    <div class="doc">
+      <section id="start" class="card">
+        <h2>1. Getting started</h2>
+        <p>Reel Downloader saves Facebook reels and videos to this computer so you can watch them offline.
+          The left menu has every page:</p>
+        <ul>
+          <li><strong>📊 Dashboard</strong>: totals, disk use, recent videos and problems at a glance.</li>
+          <li><strong>⬇️ Download</strong>: paste links or upload a list, and see your download history.</li>
+          <li><strong>⏳ Queue</strong>: downloads that are running or waiting, with live progress.</li>
+          <li><strong>🎬 Videos</strong>: your finished videos, with a built-in player.</li>
+          <li><strong>🤖 AI / MCP</strong>: connect Claude or another AI assistant.</li>
+          <li><strong>⚙️ Settings</strong>: quality, parallel downloads and maintenance.</li>
+        </ul>
+        <p class="tip">Only download videos you have the right to use. Private reels, and reels that need you to log in,
+          can't be downloaded.</p>
+      </section>
+
+      <section id="download" class="card">
+        <h2>2. Download reels</h2>
+        <ol>
+          <li>Copy a reel's link from Facebook (<em>Share → Copy link</em>). Links from <code>facebook.com</code> and
+            <code>fb.watch</code> work.</li>
+          <li>Open <a href="{{ url_for('index') }}">Download</a> and paste it into the box.</li>
+          <li>Press <kbd>Enter</kbd> or click <strong>Download</strong>.</li>
+        </ol>
+        <p>To download several at once, paste up to {{ max_batch }} links, one per line (<kbd>Shift</kbd>+<kbd>Enter</kbd>
+          adds a new line). The counter under the box shows how many links are valid. Duplicate links are only downloaded
+          once, and a link that is already downloading is skipped.</p>
+      </section>
+
+      <section id="upload" class="card">
+        <h2>3. Upload a list</h2>
+        <p>For many links (up to {{ max_list }}), put them in a JSON file and drop it on the <strong>Upload list</strong>
+          area of the Download page, or click it to choose the file. You see a preview first; click <strong>Start</strong>
+          to begin. <a href="{{ url_for('list_template') }}">Download a sample file</a> to see the format:</p>
+        <pre>{"urls": [
+  "https://www.facebook.com/reel/123...",
+  "https://fb.watch/abc..."
+]}</pre>
+        <p>A plain list <code>["https://...", "https://..."]</code> also works, and so do items like
+          <code>{"url": "https://..."}</code>.</p>
+      </section>
+
+      <section id="queue" class="card">
+        <h2>4. Queue &amp; cancel</h2>
+        <p>Only {{ max_parallel }} download{{ 's' if max_parallel != 1 }} run at the same time (change this in Settings);
+          the rest wait in line. The <a href="{{ url_for('queue') }}">Queue</a> page shows each one's position and live
+          progress: percent, size, speed and time left. The number next to <em>Queue</em> in the menu is how many are active.</p>
+        <p>Click <strong>✕ Cancel</strong> to stop one download, or <strong>✕ Cancel all</strong> to stop every active one.
+          Partly downloaded files are deleted. A download that was running when the app was closed is marked
+          <em>failed (Interrupted)</em>; just retry it.</p>
+      </section>
+
+      <section id="history" class="card">
+        <h2>5. History, retry &amp; delete</h2>
+        <p>The <strong>History</strong> table on the Download page lists every download, newest first, 25 per page.
+          Use the search box (title, link or video ID) and the status menu to find one; use <strong>← Newer</strong> and
+          <strong>Older →</strong> to move between pages.</p>
+        <ul>
+          <li><strong>↻ Retry</strong> appears on failed and cancelled downloads. It tries again in the same row.
+            <strong>↻ Retry all failed</strong> retries every one of them.</li>
+          <li><strong>Delete</strong> removes the entry and its video file (unless another entry uses the same file).</li>
+          <li><strong>▶ Play</strong> and <strong>Save</strong> open the video or save a copy through your browser.</li>
+        </ul>
+      </section>
+
+      <section id="videos" class="card">
+        <h2>6. Videos &amp; player</h2>
+        <p><a href="{{ url_for('videos') }}">Videos</a> shows every finished download as a thumbnail. Search by title,
+          link or ID, filter by date (today, 7 days, 30 days) and sort by newest, oldest, size or title.</p>
+        <p>Click a video to play it. The playlist on the right follows your current search and filters.
+          Tick <strong>Loop</strong> to repeat a video, or <strong>Auto-play next</strong> to keep watching.
+          Keyboard: <kbd>Space</kbd> play/pause, <kbd>←</kbd>/<kbd>→</kbd> jump 5 seconds, <kbd>F</kbd> full screen.</p>
+      </section>
+
+      <section id="dashboard" class="card">
+        <h2>7. Dashboard</h2>
+        <p>The <a href="{{ url_for('dashboard') }}">Dashboard</a> sums everything up: number of videos, active and failed
+          downloads, total history, disk space used and free, and your quality setting. Click a tile to open the matching
+          page. It also shows your latest videos and recent problems, which you can retry straight from there.</p>
+      </section>
+
+      <section id="ai" class="card">
+        <h2>8. AI / MCP</h2>
+        <p>You can let an AI assistant use the downloader through MCP (Model Context Protocol). The AI can search your
+          downloads, give you file paths, and start, retry or cancel downloads when you ask it to.</p>
+        <ol>
+          <li>Keep this app running.</li>
+          <li>Open <a href="{{ url_for('ai') }}">AI / MCP</a> and copy the setup for Claude Code (a single command) or
+            Claude Desktop (a config snippet). Your paths are already filled in.</li>
+          <li>Ask things like “download these reels…” or “which downloads failed and why?”.</li>
+        </ol>
+      </section>
+
+      <section id="settings" class="card">
+        <h2>9. Settings</h2>
+        <ul>
+          <li><strong>Parallel downloads</strong> (1–5): how many run at the same time. Takes effect immediately.</li>
+          <li><strong>Video quality</strong>: best available, or a limit of 1080p, 720p or 480p for smaller files.
+            The best quality needs <code>ffmpeg</code> installed (Settings shows whether it was found).</li>
+          <li><strong>Maintenance</strong>: clear failed and cancelled entries from history (video files are not touched),
+            or fetch missing thumbnails again.</li>
+          <li><strong>System</strong>: where files are stored, disk space, and version information.</li>
+        </ul>
+      </section>
+
+      <section id="themes" class="card">
+        <h2>10. Themes &amp; language</h2>
+        <p>Pick a language (<strong>English</strong>, <strong>ไทย</strong> or <strong>中文</strong>) and a theme
+          (<strong>☀️ Light</strong>, <strong>🍂 Warm</strong> or <strong>🌙 Dark</strong>) at the bottom of the menu.
+          Your choices are remembered in this browser. On a phone, open the menu with the <strong>☰</strong> button.</p>
+      </section>
+
+      <section id="docker" class="card">
+        <h2>11. Docker</h2>
+        <p>To run the app in Docker instead of Python:</p>
+        <pre>docker compose up -d</pre>
+        <p>Then open <code>http://localhost:5000</code>. Videos and the database are kept in the <code>reel-data</code>
+          volume, so they survive updates and restarts. For AI / MCP with Docker, set <code>REEL_URL</code> to the
+          container's address.</p>
+      </section>
+
+      <section id="trouble" class="card">
+        <h2>12. Troubleshooting</h2>
+        <dl class="trouble">
+          <dt>A download fails</dt>
+          <dd>Facebook changes often, so first update the downloader engine with <code>pip install -U yt-dlp</code>,
+            restart the app and click <strong>↻ Retry</strong>. Private reels and reels that need a login can't be downloaded.</dd>
+          <dt>“This URL is already downloading”</dt>
+          <dd>The same link is still running. Wait for it, or cancel it on the Queue page.</dd>
+          <dt>“The cancelled download is still stopping”</dt>
+          <dd>A cancelled download needs a moment to clean up its partial file. Retry it again a few seconds later.</dd>
+          <dt>No thumbnail</dt>
+          <dd>The player then shows a frame from the video instead. Use <em>Settings → Retry missing thumbnails</em> to try again.</dd>
+          <dt>Low quality, or video without sound</dt>
+          <dd>Install <code>ffmpeg</code> and make sure it is on your PATH, so the best video and audio can be merged.</dd>
+          <dt>The AI says the app is “not reachable”</dt>
+          <dd>Start the app (<code>python app.py</code>) and keep it running. If it isn't at
+            <code>http://127.0.0.1:5000</code>, set <code>REEL_URL</code> in the MCP setup.</dd>
+          <dt>Running out of disk space</dt>
+          <dd>The Dashboard and Settings show space used. Delete videos you no longer need from History.</dd>
+        </dl>
+      </section>
+    </div>
+  </div>

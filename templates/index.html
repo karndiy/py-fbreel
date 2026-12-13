@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Download · Reel Downloader{% endblock %}
+{% block title %}{{ _('Download') }} · Reel Downloader{% endblock %}
 
 {% block styles %}
     form.dl { display: flex; gap: 8px; align-items: flex-start; }
@@ -40,17 +40,17 @@
 {% macro keep() %}{% for k, v in hist.items() %}<input type="hidden" name="back_{{ k }}" value="{{ v }}">{% endfor %}{% endmacro %}
 
 {% block content %}
-  <h1>Download a Facebook Reel</h1>
+  <h1>{{ _('Download a Facebook Reel') }}</h1>
 
   <div class="card" style="margin-bottom:16px">
     <form class="dl" id="dl-form" method="post" action="{{ url_for('download') }}">
-      <textarea name="urls" id="urls" rows="1" required aria-label="Facebook URLs"
-                placeholder="Paste one or more Facebook reel URLs (one per line)"></textarea>
-      <button type="submit" id="dl-btn">Download</button>
+      <textarea name="urls" id="urls" rows="1" required aria-label="{{ _('Facebook URLs') }}"
+                placeholder="{{ _('Paste one or more Facebook reel URLs (one per line)') }}"></textarea>
+      <button type="submit" id="dl-btn">{{ _('Download') }}</button>
     </form>
     <div class="hint">
-      <span>Enter = download · Shift+Enter = new line · max {{ max_batch }} URLs, {{ max_parallel }} at a time
-        (<a href="{{ url_for('settings') }}">change</a>)</span>
+      <span>{{ _('Enter = download · Shift+Enter = new line · max {batch} URLs, {parallel} at a time', batch=max_batch, parallel=max_parallel) }}
+        (<a href="{{ url_for('settings') }}">{{ _('change') }}</a>)</span>
       <span class="cnt" id="url-count"></span>
     </div>
 
@@ -58,15 +58,15 @@
       <label class="drop" id="drop">
         <input type="file" name="file" id="up-file" accept=".json,application/json" hidden>
         <span class="drop-icon">📄</span>
-        <span><strong>Upload list</strong> — drop <code>list_for_download.json</code> here or click to choose
-          <small>Up to {{ max_list }} URLs · <a href="{{ url_for('list_template') }}" onclick="event.stopPropagation()">download sample</a></small></span>
+        <span><strong>{{ _('Upload list') }}</strong> — {{ _('drop {file} here or click to choose', file='list_for_download.json') }}
+          <small>{{ _('Up to {n} URLs', n=max_list) }} · <a href="{{ url_for('list_template') }}" onclick="event.stopPropagation()">{{ _('download sample') }}</a></small></span>
       </label>
       <div class="preview" id="up-preview" hidden>
         <div class="preview-head">
           <span id="up-summary"></span>
           <span class="preview-actions">
-            <button type="button" class="del" id="up-clear">Clear</button>
-            <button type="submit" id="up-btn">Start</button>
+            <button type="button" class="del" id="up-clear">{{ _('Clear') }}</button>
+            <button type="submit" id="up-btn">{{ _('Start') }}</button>
           </span>
         </div>
         <ul id="up-list"></ul>
@@ -75,17 +75,17 @@
   </div>
 
   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px">
-    <h2>History</h2>
+    <h2>{{ _('History') }}</h2>
     <div class="hist-actions">
     {% if failed_count %}
       <form method="post" action="{{ url_for('retry_failed') }}">{{ keep() }}
-        <button class="retry" type="submit" title="Download every failed or cancelled reel again">↻ Retry all failed ({{ failed_count }})</button>
+        <button class="retry" type="submit" title="{{ _('Download every failed or cancelled reel again') }}">↻ {{ _('Retry all failed ({n})', n=failed_count) }}</button>
       </form>
     {% endif %}
     {% if active_count > 1 %}
       <form method="post" action="{{ url_for('cancel_all') }}"
-            onsubmit="return confirm('Cancel all {{ active_count }} active downloads?')">{{ keep() }}
-        <button class="cancel" type="submit">✕ Cancel all ({{ active_count }})</button>
+            onsubmit="return confirm({{ _('Cancel all {n} active downloads?', n=active_count) | tojson | forceescape }})">{{ keep() }}
+        <button class="cancel" type="submit">✕ {{ _('Cancel all ({n})', n=active_count) }}</button>
       </form>
     {% endif %}
     </div>
@@ -93,23 +93,23 @@
   {% if total or hist %}
   <form class="filters" id="hist-filters" method="get" action="{{ url_for('index') }}" role="search">
     <span class="search">
-      <input type="search" name="q" id="hq" value="{{ hist.q or '' }}" placeholder="Search title, URL or ID..."
-             aria-label="Search history" autocomplete="off">
+      <input type="search" name="q" id="hq" value="{{ hist.q or '' }}" placeholder="{{ _('Search title, URL or ID...') }}"
+             aria-label="{{ _('Search history') }}" autocomplete="off">
     </span>
-    <select name="status" aria-label="Status">
-      {% for val, (label, _) in statuses.items() %}
-        <option value="{{ val }}" {{ 'selected' if (hist.status or 'all') == val }}>{{ label }}</option>
+    <select name="status" aria-label="{{ _('Status') }}">
+      {% for val, (label, _statuses) in statuses.items() %}
+        <option value="{{ val }}" {{ 'selected' if (hist.status or 'all') == val }}>{{ _(label) }}</option>
       {% endfor %}
     </select>
-    <noscript><button type="submit">Filter</button></noscript>
-    {% if filter_args %}<a class="btn" href="{{ url_for('index') }}">✕ Clear</a>{% endif %}
-    <span class="muted">{{ total }} result{{ 's' if total != 1 }}</span>
+    <noscript><button type="submit">{{ _('Filter') }}</button></noscript>
+    {% if filter_args %}<a class="btn" href="{{ url_for('index') }}">✕ {{ _('Clear') }}</a>{% endif %}
+    <span class="muted">{{ _n('{n} result', '{n} results', total) }}</span>
   </form>
   {% endif %}
   {% if rows %}
   <div class="card" style="padding:4px 8px; overflow-x:auto">
   <table>
-    <tr><th>#</th><th>Title / URL</th><th>Status</th><th>Size</th><th>Date</th><th></th></tr>
+    <tr><th>#</th><th>{{ _('Title / URL') }}</th><th>{{ _('Status') }}</th><th>{{ _('Size') }}</th><th>{{ _('Date') }}</th><th></th></tr>
     {% for r in rows %}
     <tr {% if r.status == 'downloading' %}class="job" data-id="{{ r.id }}"{% endif %}>
       <td>{{ r.id }}</td>
@@ -119,30 +119,30 @@
         {% if r.error %}<br><span class="muted {{ 'fail' if r.status == 'failed' }}">{{ r.error }}</span>{% endif %}
         {% if r.status == 'downloading' %}
           <div class="bar indeterminate"><div></div></div>
-          <div class="pinfo">Starting...</div>
+          <div class="pinfo">{{ _('Starting...') }}</div>
         {% endif %}
       </td>
-      <td class="{{ {'success': 'ok', 'downloading': 'run', 'cancelled': 'cancelled'}.get(r.status, 'fail') }}">{{ r.status }}</td>
+      <td class="{{ {'success': 'ok', 'downloading': 'run', 'cancelled': 'cancelled'}.get(r.status, 'fail') }}">{{ _(status_label.get(r.status, r.status)) }}</td>
       <td>{{ r.filesize | filesize }}</td>
       <td>{{ r.created_at }}</td>
       <td>
         <div class="actions">
           {% if r.status == 'success' %}
-            <a class="btn primary" href="{{ url_for('play', item_id=r.id) }}">▶ Play</a>
-            <a class="btn" href="{{ url_for('get_file', item_id=r.id) }}">Save</a>
+            <a class="btn primary" href="{{ url_for('play', item_id=r.id) }}">▶ {{ _('Play') }}</a>
+            <a class="btn" href="{{ url_for('get_file', item_id=r.id) }}">{{ _('Save') }}</a>
           {% endif %}
           {% if r.status == 'downloading' %}
             <form method="post" action="{{ url_for('cancel', item_id=r.id) }}" style="display:inline">{{ keep() }}
-              <button class="cancel" type="submit" title="Stop this download">✕ Cancel</button>
+              <button class="cancel" type="submit" title="{{ _('Stop this download') }}">✕ {{ _('Cancel') }}</button>
             </form>
           {% else %}
             {% if r.status in ('failed', 'cancelled') %}
               <form method="post" action="{{ url_for('retry', item_id=r.id) }}" style="display:inline">{{ keep() }}
-                <button class="retry" type="submit" title="Download this reel again">↻ Retry</button>
+                <button class="retry" type="submit" title="{{ _('Download this reel again') }}">↻ {{ _('Retry') }}</button>
               </form>
             {% endif %}
             <form method="post" action="{{ url_for('delete', item_id=r.id) }}" style="display:inline">{{ keep() }}
-              <button class="del" type="submit">Delete</button>
+              <button class="del" type="submit">{{ _('Delete') }}</button>
             </form>
           {% endif %}
         </div>
@@ -152,16 +152,16 @@
   </table>
   </div>
   {% if pages > 1 %}
-  <nav class="pager" aria-label="History pages">
-    <a class="btn {{ 'off' if not newer_url }}" href="{{ newer_url or '#' }}">← Newer</a>
-    <span>Page {{ page }} of {{ pages }}</span>
-    <a class="btn {{ 'off' if not older_url }}" href="{{ older_url or '#' }}">Older →</a>
+  <nav class="pager" aria-label="{{ _('History pages') }}">
+    <a class="btn {{ 'off' if not newer_url }}" href="{{ newer_url or '#' }}">← {{ _('Newer') }}</a>
+    <span>{{ _('Page {page} of {pages}', page=page, pages=pages) }}</span>
+    <a class="btn {{ 'off' if not older_url }}" href="{{ older_url or '#' }}">{{ _('Older') }} →</a>
   </nav>
   {% endif %}
   {% elif hist %}
-    <div class="card empty">No downloads match your filters. <a href="{{ url_for('index') }}">Clear filters</a></div>
+    <div class="card empty">{{ _('No downloads match your filters.') }} <a href="{{ url_for('index') }}">{{ _('Clear filters') }}</a></div>
   {% else %}
-    <div class="card empty">No downloads yet.</div>
+    <div class="card empty">{{ _('No downloads yet.') }}</div>
   {% endif %}
 {% endblock %}
 
@@ -186,6 +186,20 @@
       if (q.value) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
     })();
 
+    // Translated UI strings for the scripts below ({n}, {name}, ... are filled in by fmt)
+    const T = {
+      ready1: {{ _('{n} URL ready') | tojson }}, readyN: {{ _('{n} URLs ready') | tojson }},
+      invalid: {{ _('{n} invalid') | tojson }}, download: {{ _('Download') | tojson }},
+      downloadN: {{ _('Download {n}') | tojson }}, starting: {{ _('Starting...') | tojson }},
+      fb1: {{ _('{name}: {n} Facebook URL') | tojson }}, fbN: {{ _('{name}: {n} Facebook URLs') | tojson }},
+      skipped: {{ _('{n} invalid (skipped)') | tojson }}, tooMany: {{ _('too many (max {max})') | tojson }},
+      more: {{ _('… and {n} more') | tojson }}, start: {{ _('Start') | tojson }},
+      start1: {{ _('Start {n} download') | tojson }}, startN: {{ _('Start {n} downloads') | tojson }},
+      notJson: {{ _('not valid JSON') | tojson }},
+      badFormat: {{ _('expected a list of URLs or an object with a "urls" list') | tojson }},
+    };
+    const fmt = (s, v) => s.replace(/\{(\w+)\}/g, (m, k) => k in v ? v[k] : m);
+
     // ---- Bulk URL box ----
     (() => {
       const form = document.getElementById('dl-form'), ta = document.getElementById('urls');
@@ -198,15 +212,15 @@
         ta.style.height = 'auto';
         ta.style.height = Math.min(ta.scrollHeight + 2, 320) + 'px';
         const urls = parse(), bad = urls.filter(u => !FB.test(u)).length, good = urls.length - bad;
-        cnt.textContent = urls.length ? `${good} URL${good !== 1 ? 's' : ''} ready` + (bad ? ` · ${bad} invalid` : '') : '';
+        cnt.textContent = urls.length ? fmt(good === 1 ? T.ready1 : T.readyN, {n: good}) + (bad ? ' · ' + fmt(T.invalid, {n: bad}) : '') : '';
         cnt.classList.toggle('bad', bad > 0);
-        btn.textContent = good > 1 ? `Download ${good}` : 'Download';
+        btn.textContent = good > 1 ? fmt(T.downloadN, {n: good}) : T.download;
       };
       ta.addEventListener('input', update);
       ta.addEventListener('keydown', e => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
       });
-      form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = 'Starting...'; });
+      form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = T.starting; });
       update();
     })();
 
@@ -223,10 +237,10 @@
       const extract = data => {
         if (data && !Array.isArray(data) && typeof data === 'object') {
           const key = ['urls', 'list', 'videos', 'items'].find(k => Array.isArray(data[k]));
-          if (!key) throw new Error('expected a list of URLs or an object with a "urls" list');
+          if (!key) throw new Error(T.badFormat);
           data = data[key];
         }
-        if (!Array.isArray(data)) throw new Error('expected a list of URLs or an object with a "urls" list');
+        if (!Array.isArray(data)) throw new Error(T.badFormat);
         const urls = [];
         for (let it of data) {
           if (it && typeof it === 'object') it = ['url', 'link', 'href'].map(k => it[k]).find(v => typeof v === 'string');
@@ -245,22 +259,25 @@
             const urls = extract(JSON.parse(reader.result.replace(/^﻿/, '')));
             const good = urls.filter(u => FB.test(u)).length, bad = urls.length - good;
             summary.innerHTML = '';
-            summary.append(`${file.name}: ${good} Facebook URL${good !== 1 ? 's' : ''}` + (bad ? ` · ${bad} invalid (skipped)` : ''));
-            if (urls.length > MAX) summary.innerHTML += ` <span class="err">— too many (max ${MAX})</span>`;
+            summary.append(fmt(good === 1 ? T.fb1 : T.fbN, {name: file.name, n: good}) + (bad ? ' · ' + fmt(T.skipped, {n: bad}) : ''));
+            if (urls.length > MAX) {
+              const tm = document.createElement('span'); tm.className = 'err';
+              tm.textContent = ' — ' + fmt(T.tooMany, {max: MAX}); summary.append(tm);
+            }
             urls.slice(0, 200).forEach(u => {
               const li = document.createElement('li');
               li.textContent = u; if (!FB.test(u)) li.className = 'bad';
               list.append(li);
             });
-            if (urls.length > 200) { const li = document.createElement('li'); li.textContent = `… and ${urls.length - 200} more`; list.append(li); }
+            if (urls.length > 200) { const li = document.createElement('li'); li.textContent = fmt(T.more, {n: urls.length - 200}); list.append(li); }
             btn.disabled = good === 0 || urls.length > MAX;
-            btn.textContent = good ? `Start ${good} download${good !== 1 ? 's' : ''}` : 'Start';
+            btn.textContent = good ? fmt(good === 1 ? T.start1 : T.startN, {n: good}) : T.start;
           } catch (e) {
             summary.innerHTML = '';
             const s = document.createElement('span'); s.className = 'err';
-            s.textContent = `${file.name}: ${e instanceof SyntaxError ? 'not valid JSON' : e.message}`;
+            s.textContent = `${file.name}: ${e instanceof SyntaxError ? T.notJson : e.message}`;
             summary.append(s);
-            btn.disabled = true; btn.textContent = 'Start';
+            btn.disabled = true; btn.textContent = T.start;
           }
         };
         reader.readAsText(file);

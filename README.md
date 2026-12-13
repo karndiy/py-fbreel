@@ -9,6 +9,7 @@ Flask + SQLite + yt-dlp. Paste Facebook reel URLs, the server downloads the MP4s
 - **Cancel** running/queued downloads (partial files are cleaned up)
 - **Retry** failed or cancelled downloads, one at a time or all at once (reuses the same history row)
 - **History search & filter**: search by title, URL or ID, filter by status, 25 rows per page
+- **Languages**: English, ไทย (Thai), 中文 (Chinese), chosen in the menu; first visit follows the browser language
 - **Menu**: Dashboard (totals, disk use, recent videos and problems), Download, Queue (live progress of
   running/queued jobs), Videos, AI / MCP (copy-ready setup for Claude), Settings, and a built-in **User Manual**
 - **Live progress bar** (percent, size, speed, time left)
@@ -122,6 +123,14 @@ The **⚙️ Settings** page (sidebar) lets you change, without a restart:
 and shows storage used, free disk space, yt-dlp version and whether ffmpeg is installed. It also has
 maintenance actions: clear failed history entries, retry missing thumbnails. Settings are stored in SQLite.
 
+## Translations
+
+UI text is written in English and wrapped in `_()` (or `_n()` for plurals) in templates and `app.py`;
+`translations/th.json` and `translations/zh.json` map each English string to Thai and Chinese.
+The User Manual is a full page per language: `templates/manual/en.html`, `th.html`, `zh.html`.
+`tests/test_i18n.py` fails if a wrapped string has no translation, or if a translation's `{placeholders}`
+differ, so after changing UI text run the tests and add the missing entries.
+
 ## Tests
 
 ```powershell
@@ -141,6 +150,8 @@ python -m pytest -q tests
 ```
 app.py              Flask routes + SQLite + yt-dlp + JSON API
 mcp_server.py       MCP server for AI assistants (talks to the JSON API)
+i18n.py             translation helpers: _("text"), _n(singular, plural, n)
+translations/       th.json, zh.json (English text -> Thai / Chinese)
 templates/           UI pages: dashboard, index (download + history), queue, videos, play,
                     ai (MCP setup), settings, manual (user manual); base.html = menu + live progress
 downloads/          saved videos (created automatically)

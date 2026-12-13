@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Dashboard · Reel Downloader{% endblock %}
+{% block title %}{{ _('Dashboard') }} · Reel Downloader{% endblock %}
 
 {% block styles %}
     .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 12px; margin-bottom: 22px; }
@@ -32,97 +32,97 @@
 {% endblock %}
 
 {% block content %}
-  <h1>📊 Dashboard</h1>
+  <h1>📊 {{ _('Dashboard') }}</h1>
 
   <div class="quick">
-    <a class="btn primary" href="{{ url_for('index') }}">⬇️ New download</a>
-    <a class="btn" href="{{ url_for('queue') }}">⏳ Open queue</a>
-    <a class="btn" href="{{ url_for('videos') }}">🎬 Browse videos</a>
+    <a class="btn primary" href="{{ url_for('index') }}">⬇️ {{ _('New download') }}</a>
+    <a class="btn" href="{{ url_for('queue') }}">⏳ {{ _('Open queue') }}</a>
+    <a class="btn" href="{{ url_for('videos') }}">🎬 {{ _('Browse videos') }}</a>
   </div>
 
   {% set c = stats.counts %}
   <div class="stats">
     <a class="stat" href="{{ url_for('videos') }}">
       <span class="icon" aria-hidden="true">🎬</span>
-      <div class="stat-label">Videos</div>
+      <div class="stat-label">{{ _('Videos') }}</div>
       <div class="stat-value">{{ c.success }}</div>
-      <div class="stat-note">downloaded successfully</div>
+      <div class="stat-note">{{ _('downloaded successfully') }}</div>
     </a>
     <a class="stat" href="{{ url_for('queue') }}">
       <span class="icon" aria-hidden="true">⏳</span>
-      <div class="stat-label">Active</div>
+      <div class="stat-label">{{ _('Active') }}</div>
       <div class="stat-value">{{ c.downloading }}</div>
-      <div class="stat-note">{{ stats.max_parallel }} at a time</div>
+      <div class="stat-note">{{ _('{n} at a time', n=stats.max_parallel) }}</div>
     </a>
     <a class="stat" href="{{ url_for('index', status='failed') }}">
       <span class="icon" aria-hidden="true">⚠️</span>
-      <div class="stat-label">Failed / cancelled</div>
+      <div class="stat-label">{{ _('Failed / cancelled') }}</div>
       <div class="stat-value">{{ c.failed + c.cancelled }}</div>
-      <div class="stat-note">{{ c.failed }} failed · {{ c.cancelled }} cancelled</div>
+      <div class="stat-note">{{ _('{failed} failed · {cancelled} cancelled', failed=c.failed, cancelled=c.cancelled) }}</div>
     </a>
     <a class="stat" href="{{ url_for('index') }}">
       <span class="icon" aria-hidden="true">🧾</span>
-      <div class="stat-label">Total downloads</div>
+      <div class="stat-label">{{ _('Total downloads') }}</div>
       <div class="stat-value">{{ c.total }}</div>
-      <div class="stat-note">all history entries</div>
+      <div class="stat-note">{{ _('all history entries') }}</div>
     </a>
     <a class="stat" href="{{ url_for('settings') }}">
       <span class="icon" aria-hidden="true">💾</span>
-      <div class="stat-label">Disk used</div>
+      <div class="stat-label">{{ _('Disk used') }}</div>
       <div class="stat-value">{{ stats.used_bytes | filesize }}</div>
-      <div class="stat-note">{{ stats.files }} files · {{ stats.free_bytes | filesize }} free</div>
+      <div class="stat-note">{{ _('{files} files · {free} free', files=stats.files, free=stats.free_bytes | filesize) }}</div>
     </a>
     <a class="stat" href="{{ url_for('settings') }}">
       <span class="icon" aria-hidden="true">⚙️</span>
-      <div class="stat-label">Quality</div>
-      <div class="stat-value" style="font-size:1.1rem; padding-top:8px">{{ qualities.get(stats.quality, stats.quality) }}</div>
-      <div class="stat-note">ffmpeg {{ '✓ found' if stats.ffmpeg else '✕ not found' }}</div>
+      <div class="stat-label">{{ _('Quality') }}</div>
+      <div class="stat-value" style="font-size:1.1rem; padding-top:8px">{{ _(qualities.get(stats.quality, stats.quality)) }}</div>
+      <div class="stat-note">ffmpeg {{ '✓ ' ~ _('found') if stats.ffmpeg else '✕ ' ~ _('not found') }}</div>
     </a>
   </div>
 
   {% if not c.total %}
-    <div class="card empty">No downloads yet. <a href="{{ url_for('index') }}">Download your first reel</a> or read the
-      <a href="{{ url_for('manual') }}">User Manual</a>.</div>
+    <div class="card empty">{{ _('No downloads yet.') }} <a href="{{ url_for('index') }}">{{ _('Download your first reel') }}</a> ·
+      <a href="{{ url_for('manual') }}">{{ _('User Manual') }}</a></div>
   {% else %}
   <div class="cols">
     <div class="card">
-      <div class="sec-head"><h2>Recent videos</h2><a href="{{ url_for('videos') }}">All videos →</a></div>
+      <div class="sec-head"><h2>{{ _('Recent videos') }}</h2><a href="{{ url_for('videos') }}">{{ _('All videos') }} →</a></div>
       {% if recent %}
         <div class="mini">
           {% for v in recent %}
-            <a href="{{ url_for('play', item_id=v.id) }}" title="{{ v.title or 'Facebook Reel' }}">
+            <a href="{{ url_for('play', item_id=v.id) }}" title="{{ v.title or _('Facebook Reel') }}">
               <img src="{{ url_for('thumb', item_id=v.id) }}" alt="" loading="lazy"
                    data-video="{{ url_for('stream', item_id=v.id) }}#t=1" onerror="thumbFallback(this)">
-              <span class="cap">{{ v.title or 'Facebook Reel' }}</span>
+              <span class="cap">{{ v.title or _('Facebook Reel') }}</span>
             </a>
           {% endfor %}
         </div>
       {% else %}
-        <p class="muted">No playable videos yet.</p>
+        <p class="muted">{{ _('No playable videos yet.') }}</p>
       {% endif %}
     </div>
 
     <div class="card">
-      <div class="sec-head"><h2>Recent problems</h2>
-        {% if failures %}<a href="{{ url_for('index', status='failed') }}">See all →</a>{% endif %}</div>
+      <div class="sec-head"><h2>{{ _('Recent problems') }}</h2>
+        {% if failures %}<a href="{{ url_for('index', status='failed') }}">{{ _('See all') }} →</a>{% endif %}</div>
       {% if failures %}
         <ul class="fails">
           {% for r in failures %}
             <li>
               <span class="what">
-                <div>{{ '⚠️ Failed' if r.status == 'failed' else '✕ Cancelled' }} · #{{ r.id }}</div>
+                <div>{{ '⚠️ ' ~ _('Failed') if r.status == 'failed' else '✕ ' ~ _('Cancelled') }} · #{{ r.id }}</div>
                 <div class="muted">{{ r.url }}</div>
                 {% if r.error %}<div class="muted">{{ r.error[:140] }}</div>{% endif %}
               </span>
               <form method="post" action="{{ url_for('retry', item_id=r.id) }}">
                 <input type="hidden" name="next" value="dashboard">
-                <button class="retry" type="submit">↻ Retry</button>
+                <button class="retry" type="submit">↻ {{ _('Retry') }}</button>
               </form>
             </li>
           {% endfor %}
         </ul>
       {% else %}
-        <p class="muted">✓ No failed downloads.</p>
+        <p class="muted">✓ {{ _('No failed downloads.') }}</p>
       {% endif %}
     </div>
   </div>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ (v.title or 'Play')[:60] }} · Reel Downloader{% endblock %}
+{% block title %}{{ (v.title or _('Play'))[:60] }} · Reel Downloader{% endblock %}
 
 {% block styles %}
     .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
@@ -26,31 +26,31 @@
         <video id="player" src="{{ url_for('stream', item_id=v.id) }}" poster="{{ url_for('thumb', item_id=v.id) }}"
                controls autoplay playsinline></video>
       </div>
-      <div class="title">{{ v.title or 'Facebook Reel' }}</div>
-      <div class="muted">{{ v.filesize | filesize }} · Downloaded {{ v.created_at }} ·
-        <a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">Original on Facebook ↗</a></div>
+      <div class="title">{{ v.title or _('Facebook Reel') }}</div>
+      <div class="muted">{{ v.filesize | filesize }} · {{ _('Downloaded {date}', date=v.created_at) }} ·
+        <a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">{{ _('Original on Facebook') }} ↗</a></div>
 
       <div class="controls">
-        <a class="btn" href="{{ url_for('videos', **filters) }}">← Back to videos</a>
-        {% if prev_id %}<a class="btn" href="{{ url_for('play', item_id=prev_id, **filters) }}">⏮ Prev</a>{% endif %}
-        {% if next_id %}<a class="btn" href="{{ url_for('play', item_id=next_id, **filters) }}" id="next-link">Next ⏭</a>{% endif %}
-        <label>Speed
+        <a class="btn" href="{{ url_for('videos', **filters) }}">← {{ _('Back to videos') }}</a>
+        {% if prev_id %}<a class="btn" href="{{ url_for('play', item_id=prev_id, **filters) }}">⏮ {{ _('Prev') }}</a>{% endif %}
+        {% if next_id %}<a class="btn" href="{{ url_for('play', item_id=next_id, **filters) }}" id="next-link">{{ _('Next') }} ⏭</a>{% endif %}
+        <label>{{ _('Speed') }}
           <select id="speed">
             {% for s in ['0.5', '0.75', '1', '1.25', '1.5', '2'] %}<option value="{{ s }}" {{ 'selected' if s == '1' }}>{{ s }}×</option>{% endfor %}
           </select>
         </label>
-        <label><input type="checkbox" id="loop"> Loop</label>
-        <label><input type="checkbox" id="autonext"> Auto-play next</label>
-        <a class="btn" href="{{ url_for('get_file', item_id=v.id) }}">⬇ Save .mp4</a>
+        <label><input type="checkbox" id="loop"> {{ _('Loop') }}</label>
+        <label><input type="checkbox" id="autonext"> {{ _('Auto-play next') }}</label>
+        <a class="btn" href="{{ url_for('get_file', item_id=v.id) }}">⬇ {{ _('Save .mp4') }}</a>
       </div>
     </section>
 
     <aside class="upnext card">
-      <h2>Playlist <span class="muted">({{ items|length }})</span></h2>
+      <h2>{{ _('Playlist') }} <span class="muted">({{ items|length }})</span></h2>
       {% if filters %}
         <div class="muted" style="margin:-8px 0 10px">
-          Filtered{% if filters.q %}: “{{ filters.q }}”{% endif %} ·
-          <a href="{{ url_for('play', item_id=v.id) }}">show all</a>
+          {{ _('Filtered') }}{% if filters.q %}: “{{ filters.q }}”{% endif %} ·
+          <a href="{{ url_for('play', item_id=v.id) }}">{{ _('show all') }}</a>
         </div>
       {% endif %}
       {% for o in items %}
@@ -58,7 +58,7 @@
           <img src="{{ url_for('thumb', item_id=o.id) }}" alt="" loading="lazy"
                data-video="{{ url_for('stream', item_id=o.id) }}#t=1" onerror="thumbFallback(this)">
           <div>
-            <div class="t">{{ o.title or 'Facebook Reel' }}</div>
+            <div class="t">{{ o.title or _('Facebook Reel') }}</div>
             <div class="muted">{{ o.filesize | filesize }}</div>
           </div>
         </a>

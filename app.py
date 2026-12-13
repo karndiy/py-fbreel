@@ -11,6 +11,13 @@ from datetime import datetime, timedelta
 from flask import Flask, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 import yt_dlp
 
+from i18n import COOKIE as LANG_COOKIE, LANGS, _, _n, current_lang
+
+
+def N_(text: str) -> str:
+    """Mark a string for translation without translating it yet (labels in module-level dicts)."""
+    return text
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Where reel.db and downloads/ live. Defaults to the project folder; Docker sets DATA_DIR=/data (a volume).
 DATA_DIR = os.environ.get("DATA_DIR", BASE_DIR)
@@ -82,7 +89,8 @@ JOB_FILES: dict[int, set] = {}  # job id -> temp/partial files yt-dlp reported (
 
 
 # ---------- Settings ----------
-QUALITIES = {"best": "Best available", "1080": "Up to 1080p", "720": "Up to 720p", "480": "Up to 480p (smaller files)"}
+QUALITIES = {"best": N_("Best available"), "1080": N_("Up to 1080p"), "720": N_("Up to 720p"),
+             "480": N_("Up to 480p (smaller files)")}
 PARALLEL_RANGE = range(1, 6)
 DEFAULT_SETTINGS = {
     "max_parallel": str(min(max(int(os.environ.get("MAX_PARALLEL", "2")), 1), 5)),
@@ -389,10 +397,10 @@ def filter_videos(items, f: dict):
 HISTORY_PAGE = 25  # rows per page
 # status filter value -> (label, DB statuses)
 HISTORY_STATUSES = {
-    "all": ("All statuses", None),
-    "downloading": ("Downloading", ("downloading",)),
-    "success": ("Success", ("success",)),
-    "failed": ("Failed / cancelled", ("failed", "cancelled")),
+    "all": (N_("All statuses"), None),
+    "downloading": (N_("Downloading"), ("downloading",)),
+    "success": (N_("Success"), ("success",)),
+    "failed": (N_("Failed / cancelled"), ("failed", "cancelled")),
 }
 
 
@@ -439,7 +447,25 @@ def inject_counts():
     db = get_db()
     count = db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'success'").fetchone()[0]
     queue_count = db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'downloading'").fetchone()[0]
-    return {"video_count": count, "queue_count": queue_count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH, "max_list": MAX_LIST}
+    return {"video_count": count, "queue_count": queue_count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH,
+            "max_list": MAX_LIST, "_": _, "_n": _n, "lang": current_lang(), "langs": LANGS,
+            "status_label": STATUS_LABELS}
+
+
+STATUS_LABELS = {"success": N_("success"), "failed": N_("failed"), "downloading": N_("downloading"),
+                 "cancelled": N_("cancelled")}
+
+
+@app.get("/lang/<code>")
+def set_lang(code):
+    """Switch UI language (cookie, 1 year) and go back to the page the user was on."""
+    nxt = request.args.get("next", "")
+    if not nxt.startswith("/") or nxt.startswith("//"):  # only local paths: no open redirect
+        nxt = url_for("index")
+    resp = redirect(nxt)
+    if code in LANGS:
+        resp.set_cookie(LANG_COOKIE, code, max_age=365 * 24 * 3600, samesite="Lax")
+    return resp
 
 
 # ---------- Routes ----------
@@ -489,7 +515,7 @@ def play(item_id):
         items, f = filter_videos(all_items, {}), {}
     ids = [r["id"] for r in items]
     if item_id not in ids:
-        flash("Video not found or file missing.", "error")
+        flash(_("Video not found or file missing."), "error")
         return redirect(url_for("videos"))
     i = ids.index(item_id)
     return render_template(
@@ -577,20 +603,23 @@ def enqueue_urls(urls: list[str], single_messages: bool = True):
     """Start jobs and flash a summary. Used by the paste box and the list upload."""
     jobs, busy, invalid = queue_urls(urls)
     if single_messages and len(urls) == 1 and invalid:
-        flash("Please enter a valid Facebook URL (facebook.com / fb.watch).", "error")
+        flash(_("Please enter a valid Facebook URL (facebook.com / fb.watch)."), "error")
     elif single_messages and len(urls) == 1 and busy:
-        flash("This URL is already downloading.", "error")
+        flash(_("This URL is already downloading."), "error")
     else:
         if jobs:
             limit = JOB_SLOTS.limit
-            flash(f"Started {len(jobs)} download{'s' if len(jobs) != 1 else ''}"
-                  + (f" ({limit} at a time, rest queued)." if len(jobs) > limit else "."), "success")
+            if len(jobs) > limit:
+                flash(_n("Started {n} download ({limit} at a time, rest queued).",
+                         "Started {n} downloads ({limit} at a time, rest queued).", len(jobs), limit=limit), "success")
+            else:
+                flash(_n("Started {n} download.", "Started {n} downloads.", len(jobs)), "success")
         if busy:
-            flash(f"Skipped {len(busy)} already downloading: " + ", ".join(busy[:5])
-                  + (" ..." if len(busy) > 5 else ""), "error")
+            flash(_("Skipped {n} already downloading: {urls}", n=len(busy),
+                    urls=", ".join(busy[:5]) + (" ..." if len(busy) > 5 else "")), "error")
         if invalid:
-            flash(f"Skipped {len(invalid)} invalid URL{'s' if len(invalid) != 1 else ''}: "
-                  + ", ".join(u[:80] for u in invalid[:5]) + (" ..." if len(invalid) > 5 else ""), "error")
+            flash(_n("Skipped {n} invalid URL: {urls}", "Skipped {n} invalid URLs: {urls}", len(invalid),
+                     urls=", ".join(u[:80] for u in invalid[:5]) + (" ..." if len(invalid) > 5 else "")), "error")
 
 
 @app.post("/download")
@@ -598,9 +627,9 @@ def download():
     # "urls" = textarea (one or many); "url" kept for single-URL clients
     urls = parse_urls(request.form.get("urls") or request.form.get("url") or "")
     if not urls:
-        flash("Please enter at least one Facebook URL.", "error")
+        flash(_("Please enter at least one Facebook URL."), "error")
     elif len(urls) > MAX_BATCH:
-        flash(f"Too many URLs ({len(urls)}). Max {MAX_BATCH} per batch.", "error")
+        flash(_("Too many URLs ({n}). Max {max} per batch.", n=len(urls), max=MAX_BATCH), "error")
     else:
         enqueue_urls(urls)
     return redirect(url_for("index"))
@@ -611,32 +640,38 @@ def upload_list():
     """Download every URL in an uploaded JSON list (e.g. list_for_download.json)."""
     f = request.files.get("file")
     if not f or not f.filename:
-        flash("Choose a .json file to upload.", "error")
+        flash(_("Choose a .json file to upload."), "error")
         return redirect(url_for("index"))
     if not f.filename.lower().endswith(".json"):
-        flash(f"“{f.filename[:60]}” is not a .json file.", "error")
+        flash(_("“{name}” is not a .json file.", name=f.filename[:60]), "error")
         return redirect(url_for("index"))
     try:
         data = json.loads(f.read().decode("utf-8-sig"))  # -sig: tolerate Windows Notepad BOM
         urls, bad = urls_from_json(data)
     except UnicodeDecodeError:
-        flash("The file is not UTF-8 text.", "error")
+        flash(_("The file is not UTF-8 text."), "error")
         return redirect(url_for("index"))
     except json.JSONDecodeError as exc:
-        flash(f"Invalid JSON in {f.filename[:60]}: {exc.msg} (line {exc.lineno}, column {exc.colno}).", "error")
+        flash(_("Invalid JSON in {name}: {msg} (line {line}, column {col}).", name=f.filename[:60], msg=exc.msg,
+                line=exc.lineno, col=exc.colno), "error")
         return redirect(url_for("index"))
     except ValueError as exc:
-        flash(f"Unsupported list format: {exc}.", "error")
+        flash(_("Unsupported list format: {error}.", error=exc), "error")
         return redirect(url_for("index"))
 
     if not urls:
-        flash(f"No URLs found in {f.filename[:60]}.", "error")
+        flash(_("No URLs found in {name}.", name=f.filename[:60]), "error")
         return redirect(url_for("index"))
     if len(urls) > MAX_LIST:
-        flash(f"Too many URLs in the list ({len(urls)}). Max {MAX_LIST} per file.", "error")
+        flash(_("Too many URLs in the list ({n}). Max {max} per file.", n=len(urls), max=MAX_LIST), "error")
         return redirect(url_for("index"))
-    flash(f"Loaded {len(urls)} URL{'s' if len(urls) != 1 else ''} from {f.filename[:60]}"
-          + (f" ({bad} unreadable entr{'y' if bad == 1 else 'ies'} ignored)." if bad else "."), "success")
+    if bad:
+        flash(_n("Loaded {n} URL from {name} ({bad} unreadable entries ignored).",
+                 "Loaded {n} URLs from {name} ({bad} unreadable entries ignored).", len(urls),
+                 name=f.filename[:60], bad=bad), "success")
+    else:
+        flash(_n("Loaded {n} URL from {name}.", "Loaded {n} URLs from {name}.", len(urls), name=f.filename[:60]),
+              "success")
     enqueue_urls(urls, single_messages=False)
     return redirect(url_for("index"))
 
@@ -652,7 +687,7 @@ def list_template():
 
 @app.errorhandler(413)
 def too_large(_exc):
-    flash(f"File too large (max {app.config['MAX_CONTENT_LENGTH'] // 1024 // 1024} MB).", "error")
+    flash(_("File too large (max {mb} MB).", mb=app.config["MAX_CONTENT_LENGTH"] // 1024 // 1024), "error")
     return redirect(url_for("index"))
 
 
@@ -691,11 +726,11 @@ def settings_save():
     quality = request.form.get("quality", "")
     parallel = request.form.get("max_parallel", "")
     if quality not in QUALITIES or not parallel.isdigit() or int(parallel) not in PARALLEL_RANGE:
-        flash("Invalid settings.", "error")
+        flash(_("Invalid settings."), "error")
         return redirect(url_for("settings"))
     save_settings({"quality": quality, "max_parallel": parallel})
     JOB_SLOTS.set_limit(int(parallel))
-    flash("Settings saved.", "success")
+    flash(_("Settings saved."), "success")
     return redirect(url_for("settings"))
 
 
@@ -704,7 +739,7 @@ def settings_clear_failed():
     db = get_db()
     n = db.execute("DELETE FROM downloads WHERE status IN ('failed', 'cancelled')").rowcount
     db.commit()
-    flash(f"Removed {n} failed entr{'y' if n == 1 else 'ies'} from history.", "success")
+    flash(_n("Removed {n} failed entry from history.", "Removed {n} failed entries from history.", n), "success")
     return redirect(url_for("settings"))
 
 
@@ -712,7 +747,8 @@ def settings_clear_failed():
 def settings_retry_thumbnails():
     n = len(THUMB_FAILED)
     THUMB_FAILED.clear()
-    flash(f"Thumbnails will be fetched again for {n} video{'s' if n != 1 else ''}.", "success")
+    flash(_n("Thumbnails will be fetched again for {n} video.", "Thumbnails will be fetched again for {n} videos.", n),
+          "success")
     return redirect(url_for("settings"))
 
 
@@ -736,9 +772,9 @@ def cancel_jobs(ids: list[int]) -> int:
 @app.post("/cancel/<int:item_id>")
 def cancel(item_id):
     if cancel_jobs([item_id]):
-        flash("Download cancelled.", "success")
+        flash(_("Download cancelled."), "success")
     else:
-        flash("Nothing to cancel: that download already finished.", "error")
+        flash(_("Nothing to cancel: that download already finished."), "error")
     return back_to_index()
 
 
@@ -746,7 +782,8 @@ def cancel(item_id):
 def cancel_all():
     ids = [r["id"] for r in get_db().execute("SELECT id FROM downloads WHERE status = 'downloading'")]
     n = cancel_jobs(ids)
-    flash(f"Cancelled {n} download{'s' if n != 1 else ''}." if n else "No active downloads.", "success" if n else "error")
+    flash(_n("Cancelled {n} download.", "Cancelled {n} downloads.", n) if n else _("No active downloads."),
+          "success" if n else "error")
     return back_to_index()
 
 
@@ -782,13 +819,13 @@ def retry_jobs(ids: list[int]) -> tuple[int, int, int]:
 
 def flash_retry(started: int, busy: int, stopping: int):
     if started:
-        flash(f"Retrying {started} download{'s' if started != 1 else ''}.", "success")
+        flash(_n("Retrying {n} download.", "Retrying {n} downloads.", started), "success")
     if busy:
-        flash(f"Skipped {busy}: that URL is already downloading.", "error")
+        flash(_("Skipped {n}: that URL is already downloading.", n=busy), "error")
     if stopping:
-        flash(f"Skipped {stopping}: the cancelled download is still stopping, try again in a moment.", "error")
+        flash(_("Skipped {n}: the cancelled download is still stopping, try again in a moment.", n=stopping), "error")
     if not (started or busy or stopping):
-        flash("Nothing to retry: only failed or cancelled downloads can be retried.", "error")
+        flash(_("Nothing to retry: only failed or cancelled downloads can be retried."), "error")
 
 
 @app.post("/retry/<int:item_id>")
@@ -974,11 +1011,11 @@ def thumb(item_id):
 def get_file(item_id):
     row = get_db().execute("SELECT * FROM downloads WHERE id = ?", (item_id,)).fetchone()
     if not row or not row["filename"]:
-        flash("File not found.", "error")
+        flash(_("File not found."), "error")
         return redirect(url_for("index"))
     path = os.path.join(DOWNLOAD_DIR, os.path.basename(row["filename"]))
     if not os.path.exists(path):
-        flash("File was removed from disk.", "error")
+        flash(_("File was removed from disk."), "error")
         return redirect(url_for("index"))
     return send_file(path, as_attachment=True, download_name=row["filename"])
 
@@ -988,7 +1025,7 @@ def delete(item_id):
     db = get_db()
     row = db.execute("SELECT filename, status FROM downloads WHERE id = ?", (item_id,)).fetchone()
     if row and row["status"] == "downloading":
-        flash("Can't delete while downloading.", "error")
+        flash(_("Can't delete while downloading."), "error")
         return back_to_index()
     if row and row["filename"]:
         path = os.path.join(DOWNLOAD_DIR, os.path.basename(row["filename"]))

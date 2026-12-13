@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Settings · Reel Downloader{% endblock %}
+{% block title %}{{ _('Settings') }} · Reel Downloader{% endblock %}
 
 {% block styles %}
     .sections { display: grid; gap: 16px; max-width: 760px; }
@@ -31,69 +31,69 @@
 {% endblock %}
 
 {% block content %}
-  <h1>⚙️ Settings</h1>
+  <h1>⚙️ {{ _('Settings') }}</h1>
   <div class="sections">
 
     <form class="card" method="post" action="{{ url_for('settings_save') }}">
-      <h2>Downloads</h2>
-      <p class="desc">Applies to new downloads.</p>
+      <h2>{{ _('Downloads') }}</h2>
+      <p class="desc">{{ _('Applies to new downloads.') }}</p>
 
       <div class="field">
-        <label>Parallel downloads</label>
-        <div class="seg" role="radiogroup" aria-label="Parallel downloads">
+        <label>{{ _('Parallel downloads') }}</label>
+        <div class="seg" role="radiogroup" aria-label="{{ _('Parallel downloads') }}">
           {% for n in parallel_range %}
             <input type="radio" name="max_parallel" id="par{{ n }}" value="{{ n }}" {{ 'checked' if s.max_parallel == n|string }}>
             <label for="par{{ n }}">{{ n }}</label>
           {% endfor %}
         </div>
-        <div class="help">How many downloads run at the same time; the rest wait in the queue. Takes effect immediately.</div>
+        <div class="help">{{ _('How many downloads run at the same time; the rest wait in the queue. Takes effect immediately.') }}</div>
       </div>
 
       <div class="field">
-        <label for="quality">Video quality</label>
+        <label for="quality">{{ _('Video quality') }}</label>
         <select name="quality" id="quality">
           {% for key, label in qualities.items() %}
-            <option value="{{ key }}" {{ 'selected' if s.quality == key }}>{{ label }}</option>
+            <option value="{{ key }}" {{ 'selected' if s.quality == key }}>{{ _(label) }}</option>
           {% endfor %}
         </select>
         <div class="help">
-          {% if info.ffmpeg %}ffmpeg found: best video and audio streams are merged.
-          {% else %}ffmpeg not found: Facebook's ready-made MP4 (HD or SD) is used, so "Best" and 1080p usually give the same file.{% endif %}
+          {% if info.ffmpeg %}{{ _('ffmpeg found: best video and audio streams are merged.') }}
+          {% else %}{{ _('ffmpeg not found: Facebook\'s ready-made MP4 (HD or SD) is used, so "Best" and 1080p usually give the same file.') }}{% endif %}
         </div>
       </div>
 
-      <div class="actions-row"><button type="submit">Save settings</button></div>
+      <div class="actions-row"><button type="submit">{{ _('Save settings') }}</button></div>
     </form>
 
     <div class="card">
-      <h2>Maintenance</h2>
-      <p class="desc">Clean up history and caches.</p>
+      <h2>{{ _('Maintenance') }}</h2>
+      <p class="desc">{{ _('Clean up history and caches.') }}</p>
       <div class="maint">
-        <div>Clear failed &amp; cancelled downloads <small>{{ info.failed }} failed entr{{ 'y' if info.failed == 1 else 'ies' }} in history (files are not affected)</small></div>
+        <div>{{ _('Clear failed & cancelled downloads') }} <small>{{ _n('{n} failed entry in history (files are not affected)', '{n} failed entries in history (files are not affected)', info.failed) }}</small></div>
         <form method="post" action="{{ url_for('settings_clear_failed') }}"
-              onsubmit="return confirm('Remove all failed and cancelled entries from history?')">
-          <button class="del" type="submit" {{ 'disabled' if not info.failed }}>Clear failed</button>
+              onsubmit="return confirm({{ _('Remove all failed and cancelled entries from history?') | tojson | forceescape }})">
+          <button class="del" type="submit" {{ 'disabled' if not info.failed }}>{{ _('Clear failed') }}</button>
         </form>
       </div>
       <div class="maint">
-        <div>Retry missing thumbnails <small>{{ info.thumb_failed }} video{{ 's' if info.thumb_failed != 1 }} couldn't get a thumbnail this session</small></div>
+        <div>{{ _('Retry missing thumbnails') }} <small>{{ _n("{n} video couldn't get a thumbnail this session", "{n} videos couldn't get a thumbnail this session", info.thumb_failed) }}</small></div>
         <form method="post" action="{{ url_for('settings_retry_thumbnails') }}">
-          <button class="del" type="submit" {{ 'disabled' if not info.thumb_failed }}>Retry</button>
+          <button class="del" type="submit" {{ 'disabled' if not info.thumb_failed }}>{{ _('Retry') }}</button>
         </form>
       </div>
     </div>
 
     <div class="card">
-      <h2>System</h2>
-      <p class="desc">Read-only information.</p>
+      <h2>{{ _('System') }}</h2>
+      <p class="desc">{{ _('Read-only information.') }}</p>
       <dl class="info">
-        <dt>Data folder</dt><dd>{{ info.data_dir }}</dd>
-        <dt>Downloads folder</dt><dd>{{ info.download_dir }}</dd>
-        <dt>Storage used</dt><dd>{{ info.used | filesize }} in {{ info.files }} file{{ 's' if info.files != 1 }}</dd>
-        <dt>Free disk space</dt><dd>{{ info.free | filesize }}</dd>
-        <dt>Videos / running</dt><dd>{{ video_count }} / {{ info.running }}</dd>
-        <dt>yt-dlp version</dt><dd>{{ info.ytdlp }} <span class="muted">· update: <code>pip install -U yt-dlp</code></span></dd>
-        <dt>ffmpeg</dt><dd><span class="pill {{ 'yes' if info.ffmpeg else 'no' }}">{{ 'installed' if info.ffmpeg else 'not installed' }}</span></dd>
+        <dt>{{ _('Data folder') }}</dt><dd>{{ info.data_dir }}</dd>
+        <dt>{{ _('Downloads folder') }}</dt><dd>{{ info.download_dir }}</dd>
+        <dt>{{ _('Storage used') }}</dt><dd>{{ _n('{size} in {n} file', '{size} in {n} files', info.files, size=info.used | filesize) }}</dd>
+        <dt>{{ _('Free disk space') }}</dt><dd>{{ info.free | filesize }}</dd>
+        <dt>{{ _('Videos / running') }}</dt><dd>{{ video_count }} / {{ info.running }}</dd>
+        <dt>{{ _('yt-dlp version') }}</dt><dd>{{ info.ytdlp }} <span class="muted">· {{ _('update') }}: <code>pip install -U yt-dlp</code></span></dd>
+        <dt>ffmpeg</dt><dd><span class="pill {{ 'yes' if info.ffmpeg else 'no' }}">{{ _('installed') if info.ffmpeg else _('not installed') }}</span></dd>
       </dl>
     </div>
 

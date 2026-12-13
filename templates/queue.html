@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Queue · Reel Downloader{% endblock %}
+{% block title %}{{ _('Queue') }} · Reel Downloader{% endblock %}
 
 {% block styles %}
     .head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -17,60 +17,60 @@
 
 {% block content %}
   <div class="head">
-    <h1>⏳ Queue</h1>
+    <h1>⏳ {{ _('Queue') }}</h1>
     {% if jobs | length > 1 %}
       <form method="post" action="{{ url_for('cancel_all') }}"
-            onsubmit="return confirm('Cancel all {{ jobs | length }} active downloads?')">
+            onsubmit="return confirm({{ _('Cancel all {n} active downloads?', n=jobs|length) | tojson | forceescape }})">
         <input type="hidden" name="next" value="queue">
-        <button class="cancel" type="submit">✕ Cancel all ({{ jobs | length }})</button>
+        <button class="cancel" type="submit">✕ {{ _('Cancel all ({n})', n=jobs|length) }}</button>
       </form>
     {% endif %}
   </div>
-  <p class="muted" style="margin-top:-6px">{{ max_parallel }} download{{ 's' if max_parallel != 1 }} run at a time; the rest
-    wait their turn (<a href="{{ url_for('settings') }}">change</a>). This page updates live.</p>
+  <p class="muted" style="margin-top:-6px">{{ _n('{n} download runs at a time; the rest wait their turn', '{n} downloads run at a time; the rest wait their turn', max_parallel) }}
+    (<a href="{{ url_for('settings') }}">{{ _('change') }}</a>). {{ _('This page updates live.') }}</p>
 
   {% if jobs %}
     <div class="jobs">
       {% for r in jobs %}
         <div class="card jobcard job" data-id="{{ r.id }}">
-          <span class="pos" title="Position in queue">{{ loop.index }}</span>
+          <span class="pos" title="{{ _('Position in queue') }}">{{ loop.index }}</span>
           <div>
             <div class="t">{{ r.title or r.url }}</div>
-            <div class="muted">#{{ r.id }} · added {{ r.created_at }}</div>
+            <div class="muted">#{{ r.id }} · {{ _('added {date}', date=r.created_at | replace('T', ' ')) }}</div>
             <div class="bar indeterminate"><div></div></div>
-            <div class="pinfo">Starting...</div>
+            <div class="pinfo">{{ _('Starting...') }}</div>
           </div>
           <form method="post" action="{{ url_for('cancel', item_id=r.id) }}">
             <input type="hidden" name="next" value="queue">
-            <button class="cancel" type="submit" title="Stop this download">✕ Cancel</button>
+            <button class="cancel" type="submit" title="{{ _('Stop this download') }}">✕ {{ _('Cancel') }}</button>
           </form>
         </div>
       {% endfor %}
     </div>
   {% else %}
-    <div class="card empty" style="margin-bottom:26px">Nothing is downloading right now.
-      <a href="{{ url_for('index') }}">Start a download</a></div>
+    <div class="card empty" style="margin-bottom:26px">{{ _('Nothing is downloading right now.') }}
+      <a href="{{ url_for('index') }}">{{ _('Start a download') }}</a></div>
   {% endif %}
 
   {% if finished %}
-    <h2>Recently finished</h2>
+    <h2>{{ _('Recently finished') }}</h2>
     <div class="card" style="padding:4px 8px; overflow-x:auto">
       <table>
-        <tr><th>#</th><th>Title / URL</th><th>Result</th><th>Date</th><th></th></tr>
+        <tr><th>#</th><th>{{ _('Title / URL') }}</th><th>{{ _('Result') }}</th><th>{{ _('Date') }}</th><th></th></tr>
         {% for r in finished %}
           <tr>
             <td>{{ r.id }}</td>
             <td>{{ r.title or '-' }}<br><span class="muted">{{ r.url }}</span></td>
             <td class="nowrap {{ {'success': 'ok', 'cancelled': 'muted'}.get(r.status, 'fail') }}">
-              {{ {'success': '✓ Success', 'failed': '⚠️ Failed', 'cancelled': '✕ Cancelled'}.get(r.status, r.status) }}</td>
+              {{ {'success': '✓ ' ~ _('Success'), 'failed': '⚠️ ' ~ _('Failed'), 'cancelled': '✕ ' ~ _('Cancelled')}.get(r.status, r.status) }}</td>
             <td class="nowrap">{{ r.created_at | replace('T', ' ') }}</td>
             <td><div class="actions">
               {% if r.status == 'success' %}
-                <a class="btn primary" href="{{ url_for('play', item_id=r.id) }}">▶ Play</a>
+                <a class="btn primary" href="{{ url_for('play', item_id=r.id) }}">▶ {{ _('Play') }}</a>
               {% elif r.status in ('failed', 'cancelled') %}
                 <form method="post" action="{{ url_for('retry', item_id=r.id) }}">
                   <input type="hidden" name="next" value="queue">
-                  <button class="retry" type="submit">↻ Retry</button>
+                  <button class="retry" type="submit">↻ {{ _('Retry') }}</button>
                 </form>
               {% endif %}
             </div></td>

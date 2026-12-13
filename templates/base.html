@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ lang }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -57,6 +57,11 @@
     .themes button[aria-pressed="true"] { background: var(--soft); font-weight: 600; }
     .themes button[aria-pressed="true"]::after { content: " ✓"; color: var(--accent); }
 
+    .langs { display: flex; gap: 4px; padding: 0 6px 14px; }
+    .langs a { flex: 1; text-align: center; padding: 6px 4px; border-radius: 6px; font-size: .85rem; text-decoration: none;
+               color: var(--text); background: transparent; border: 1px solid var(--border); }
+    .langs a:hover { background: var(--soft); }
+    .langs a[aria-current] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
     .topbar { display: none; }
     .backdrop { display: none; }
     main { margin-left: 230px; padding: 32px 36px; max-width: 1200px; }
@@ -104,29 +109,36 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand"><span class="logo">▶</span> Reel Downloader</div>
     <nav class="nav">
-      <a href="{{ url_for('dashboard') }}" class="{{ 'active' if active == 'dashboard' }}">📊 Dashboard</a>
-      <a href="{{ url_for('index') }}" class="{{ 'active' if active == 'download' }}">⬇️ Download</a>
-      <a href="{{ url_for('queue') }}" class="{{ 'active' if active == 'queue' }}">⏳ Queue
+      <a href="{{ url_for('dashboard') }}" class="{{ 'active' if active == 'dashboard' }}">📊 {{ _('Dashboard') }}</a>
+      <a href="{{ url_for('index') }}" class="{{ 'active' if active == 'download' }}">⬇️ {{ _('Download') }}</a>
+      <a href="{{ url_for('queue') }}" class="{{ 'active' if active == 'queue' }}">⏳ {{ _('Queue') }}
         {% if queue_count %}<span class="count">{{ queue_count }}</span>{% endif %}</a>
-      <a href="{{ url_for('videos') }}" class="{{ 'active' if active == 'videos' }}">🎬 Videos
+      <a href="{{ url_for('videos') }}" class="{{ 'active' if active == 'videos' }}">🎬 {{ _('Videos') }}
         <span class="count">{{ video_count }}</span></a>
       <a href="{{ url_for('ai') }}" class="{{ 'active' if active == 'ai' }}">🤖 AI / MCP</a>
-      <a href="{{ url_for('settings') }}" class="{{ 'active' if active == 'settings' }}">⚙️ Settings</a>
-      <a href="{{ url_for('manual') }}" class="{{ 'active' if active == 'manual' }}">📖 User Manual</a>
+      <a href="{{ url_for('settings') }}" class="{{ 'active' if active == 'settings' }}">⚙️ {{ _('Settings') }}</a>
+      <a href="{{ url_for('manual') }}" class="{{ 'active' if active == 'manual' }}">📖 {{ _('User Manual') }}</a>
     </nav>
     <div class="side-bottom">
-      <div class="side-label">Theme</div>
-      <div class="themes" role="group" aria-label="Theme">
-        <button type="button" data-set-theme="light">☀️ Light</button>
-        <button type="button" data-set-theme="warm">🍂 Warm</button>
-        <button type="button" data-set-theme="dark">🌙 Dark</button>
+      <div class="side-label">{{ _('Language') }}</div>
+      <div class="langs" role="group" aria-label="{{ _('Language') }}">
+        {% for code, name in langs.items() %}
+          <a href="{{ url_for('set_lang', code=code, next=request.full_path.rstrip('?')) }}" lang="{{ code }}"
+             {% if code == lang %}aria-current="true"{% endif %}>{{ name }}</a>
+        {% endfor %}
+      </div>
+      <div class="side-label">{{ _('Theme') }}</div>
+      <div class="themes" role="group" aria-label="{{ _('Theme') }}">
+        <button type="button" data-set-theme="light">☀️ {{ _('Light') }}</button>
+        <button type="button" data-set-theme="warm">🍂 {{ _('Warm') }}</button>
+        <button type="button" data-set-theme="dark">🌙 {{ _('Dark') }}</button>
       </div>
     </div>
   </aside>
   <div class="backdrop" onclick="document.body.classList.remove('nav-open')"></div>
 
   <div class="topbar">
-    <button type="button" aria-label="Menu" onclick="document.body.classList.toggle('nav-open')">☰</button>
+    <button type="button" aria-label="{{ _('Menu') }}" onclick="document.body.classList.toggle('nav-open')">☰</button>
     <strong>Reel Downloader</strong>
   </div>
 
@@ -165,7 +177,11 @@
       while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
       return n.toFixed(1) + ' ' + u[i];
     };
-    const fmtEta = s => s == null ? '' : (s >= 60 ? Math.floor(s / 60) + 'm ' : '') + Math.round(s % 60) + 's left';
+    const PT = {
+      left: {{ _('{time} left') | tojson }}, queued: {{ _('⏳ Queued — waiting for a free slot...') | tojson }},
+      finishing: {{ _('100% · Finishing...') | tojson }}, fetching: {{ _('Fetching video info...') | tojson }},
+    };
+    const fmtEta = s => s == null ? '' : PT.left.replace('{time}', (s >= 60 ? Math.floor(s / 60) + 'm ' : '') + Math.round(s % 60) + 's');
 
     async function poll() {
       const rows = [...document.querySelectorAll('.job[data-id]')];
@@ -187,11 +203,11 @@
               (p.speed ? ' · ' + fmtBytes(p.speed) + '/s' : '') +
               (p.eta != null ? ' · ' + fmtEta(p.eta) : '');
           } else if (p.phase === 'queued') {
-            info.textContent = '⏳ Queued — waiting for a free slot...';
+            info.textContent = PT.queued;
           } else if (p.phase === 'processing') {
-            info.textContent = '100% · Finishing...';
+            info.textContent = PT.finishing;
           } else {
-            info.textContent = 'Fetching video info...';
+            info.textContent = PT.fetching;
           }
         }
       } catch (e) { /* server busy or restarting; try again */ }
