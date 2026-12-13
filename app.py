@@ -384,6 +384,50 @@ def filter_videos(items, f: dict):
     return sorted(items, key=key, reverse=reverse)
 
 
+# ---------- History (Download page) ----------
+HISTORY_PAGE = 25  # rows per page
+# status filter value -> (label, DB statuses)
+HISTORY_STATUSES = {
+    "all": ("All statuses", None),
+    "downloading": ("Downloading", ("downloading",)),
+    "success": ("Success", ("success",)),
+    "failed": ("Failed / cancelled", ("failed", "cancelled")),
+}
+
+
+def history_filters(args, prefix: str = "") -> dict:
+    """Normalized History filters (q, status, page) from query args or a form; defaults dropped."""
+    f = {}
+    q = (args.get(prefix + "q") or "").strip()[:100]
+    if q:
+        f["q"] = q
+    status = args.get(prefix + "status")
+    if status in HISTORY_STATUSES and status != "all":
+        f["status"] = status
+    page = args.get(prefix + "page") or ""
+    if page.isdigit() and int(page) > 1:
+        f["page"] = min(int(page), 100000)
+    return f
+
+
+def history_where(f: dict) -> tuple[str, list]:
+    clauses, params = [], []
+    if f.get("q"):
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", f["q"]) + "%"
+        clauses.append("(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR video_id LIKE ? ESCAPE '\\')")
+        params += [like] * 3
+    statuses = HISTORY_STATUSES[f.get("status", "all")][1]
+    if statuses:
+        clauses.append(f"status IN ({','.join('?' * len(statuses))})")
+        params += statuses
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
+
+
+def back_to_index():
+    """Redirect to the Download page, keeping the History filters the form was posted from."""
+    return redirect(url_for("index", **history_filters(request.form, "back_")))
+
+
 @app.context_processor
 def inject_counts():
     count = get_db().execute("SELECT COUNT(*) FROM downloads WHERE status = 'success'").fetchone()[0]
@@ -394,9 +438,29 @@ def inject_counts():
 @app.route("/")
 def index():
     db = get_db()
-    rows = db.execute("SELECT * FROM downloads ORDER BY id DESC LIMIT 100").fetchall()
-    failed_count = db.execute("SELECT COUNT(*) FROM downloads WHERE status IN ('failed', 'cancelled')").fetchone()[0]
-    return render_template("index.html", rows=rows, failed_count=failed_count, active="download")
+    hist = history_filters(request.args)
+    where, params = history_where(hist)
+    total = db.execute(f"SELECT COUNT(*) FROM downloads{where}", params).fetchone()[0]
+    pages = max(1, -(-total // HISTORY_PAGE))
+    page = min(hist.get("page", 1), pages)
+    if page > 1:
+        hist["page"] = page
+    else:
+        hist.pop("page", None)
+    rows = db.execute(f"SELECT * FROM downloads{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                      (*params, HISTORY_PAGE, (page - 1) * HISTORY_PAGE)).fetchall()
+    filter_args = {k: v for k, v in hist.items() if k != "page"}
+
+    def page_url(n):
+        return url_for("index", **filter_args, **({"page": n} if n > 1 else {}))
+
+    counts = dict(db.execute("SELECT status, COUNT(*) FROM downloads GROUP BY status").fetchall())
+    return render_template(
+        "index.html", rows=rows, hist=hist, total=total, page=page, pages=pages,
+        statuses=HISTORY_STATUSES, filter_args=filter_args,
+        newer_url=page_url(page - 1) if page > 1 else None, older_url=page_url(page + 1) if page < pages else None,
+        failed_count=counts.get("failed", 0) + counts.get("cancelled", 0),
+        active_count=counts.get("downloading", 0), active="download")
 
 
 @app.get("/videos")
@@ -662,7 +726,7 @@ def cancel(item_id):
         flash("Download cancelled.", "success")
     else:
         flash("Nothing to cancel: that download already finished.", "error")
-    return redirect(url_for("index"))
+    return back_to_index()
 
 
 @app.post("/cancel-all")
@@ -670,7 +734,7 @@ def cancel_all():
     ids = [r["id"] for r in get_db().execute("SELECT id FROM downloads WHERE status = 'downloading'")]
     n = cancel_jobs(ids)
     flash(f"Cancelled {n} download{'s' if n != 1 else ''}." if n else "No active downloads.", "success" if n else "error")
-    return redirect(url_for("index"))
+    return back_to_index()
 
 
 # ---------- Retry ----------
@@ -717,14 +781,14 @@ def flash_retry(started: int, busy: int, stopping: int):
 @app.post("/retry/<int:item_id>")
 def retry(item_id):
     flash_retry(*retry_jobs([item_id]))
-    return redirect(url_for("index"))
+    return back_to_index()
 
 
 @app.post("/retry-failed")
 def retry_failed():
     ids = [r["id"] for r in get_db().execute("SELECT id FROM downloads WHERE status IN ('failed', 'cancelled')")]
     flash_retry(*retry_jobs(ids))
-    return redirect(url_for("index"))
+    return back_to_index()
 
 
 @app.get("/healthz")
@@ -790,7 +854,7 @@ def delete(item_id):
     row = db.execute("SELECT filename, status FROM downloads WHERE id = ?", (item_id,)).fetchone()
     if row and row["status"] == "downloading":
         flash("Can't delete while downloading.", "error")
-        return redirect(url_for("index"))
+        return back_to_index()
     if row and row["filename"]:
         path = os.path.join(DOWNLOAD_DIR, os.path.basename(row["filename"]))
         # Only delete the file if no other record points to it
@@ -804,7 +868,7 @@ def delete(item_id):
                     os.remove(p)
     db.execute("DELETE FROM downloads WHERE id = ?", (item_id,))
     db.commit()
-    return redirect(url_for("index"))
+    return back_to_index()
 
 
 @app.template_filter("filesize")

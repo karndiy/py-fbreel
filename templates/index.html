@@ -18,6 +18,14 @@
     .pinfo { font-size: .8rem; color: var(--sub); margin-top: 4px; }
     button.retry { background: var(--soft); color: var(--accent); padding: 6px 10px; font-weight: 500; }
     button.retry:hover { filter: brightness(.95); }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .filters .search { flex: 1 1 260px; position: relative; }
+    .filters .search input { width: 100%; padding: 9px 12px 9px 34px; }
+    .filters .search::before { content: "🔍"; position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: .85rem; opacity: .7; }
+    .filters input, .filters select { padding: 9px 10px; border-radius: 6px; border: 1px solid var(--input-border);
+                                      background: var(--input-bg); color: var(--text); font: inherit; font-size: .95rem; }
+    .pager { display: flex; justify-content: center; align-items: center; gap: 12px; margin: 14px 0 4px; font-size: .9rem; }
+    .pager .btn.off { opacity: .45; pointer-events: none; }
     .hist-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     button.cancel { background: var(--err-bg); color: var(--err); padding: 6px 10px; font-weight: 500; }
     button.cancel:hover { filter: brightness(.95); }
@@ -37,6 +45,8 @@
     .preview li.bad { color: var(--err); }
     .preview .err { color: var(--err); }
 {% endblock %}
+
+{% macro keep() %}{% for k, v in hist.items() %}<input type="hidden" name="back_{{ k }}" value="{{ v }}">{% endfor %}{% endmacro %}
 
 {% block content %}
   <h1>Download a Facebook Reel</h1>
@@ -73,23 +83,38 @@
     </form>
   </div>
 
-  {% set active_count = rows | selectattr('status', 'equalto', 'downloading') | list | length %}
   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px">
     <h2>History</h2>
     <div class="hist-actions">
     {% if failed_count %}
-      <form method="post" action="{{ url_for('retry_failed') }}">
+      <form method="post" action="{{ url_for('retry_failed') }}">{{ keep() }}
         <button class="retry" type="submit" title="Download every failed or cancelled reel again">↻ Retry all failed ({{ failed_count }})</button>
       </form>
     {% endif %}
     {% if active_count > 1 %}
       <form method="post" action="{{ url_for('cancel_all') }}"
-            onsubmit="return confirm('Cancel all {{ active_count }} active downloads?')">
+            onsubmit="return confirm('Cancel all {{ active_count }} active downloads?')">{{ keep() }}
         <button class="cancel" type="submit">✕ Cancel all ({{ active_count }})</button>
       </form>
     {% endif %}
     </div>
   </div>
+  {% if total or hist %}
+  <form class="filters" id="hist-filters" method="get" action="{{ url_for('index') }}" role="search">
+    <span class="search">
+      <input type="search" name="q" id="hq" value="{{ hist.q or '' }}" placeholder="Search title, URL or ID..."
+             aria-label="Search history" autocomplete="off">
+    </span>
+    <select name="status" aria-label="Status">
+      {% for val, (label, _) in statuses.items() %}
+        <option value="{{ val }}" {{ 'selected' if (hist.status or 'all') == val }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button type="submit">Filter</button></noscript>
+    {% if filter_args %}<a class="btn" href="{{ url_for('index') }}">✕ Clear</a>{% endif %}
+    <span class="muted">{{ total }} result{{ 's' if total != 1 }}</span>
+  </form>
+  {% endif %}
   {% if rows %}
   <div class="card" style="padding:4px 8px; overflow-x:auto">
   <table>
@@ -116,16 +141,16 @@
             <a class="btn" href="{{ url_for('get_file', item_id=r.id) }}">Save</a>
           {% endif %}
           {% if r.status == 'downloading' %}
-            <form method="post" action="{{ url_for('cancel', item_id=r.id) }}" style="display:inline">
+            <form method="post" action="{{ url_for('cancel', item_id=r.id) }}" style="display:inline">{{ keep() }}
               <button class="cancel" type="submit" title="Stop this download">✕ Cancel</button>
             </form>
           {% else %}
             {% if r.status in ('failed', 'cancelled') %}
-              <form method="post" action="{{ url_for('retry', item_id=r.id) }}" style="display:inline">
+              <form method="post" action="{{ url_for('retry', item_id=r.id) }}" style="display:inline">{{ keep() }}
                 <button class="retry" type="submit" title="Download this reel again">↻ Retry</button>
               </form>
             {% endif %}
-            <form method="post" action="{{ url_for('delete', item_id=r.id) }}" style="display:inline">
+            <form method="post" action="{{ url_for('delete', item_id=r.id) }}" style="display:inline">{{ keep() }}
               <button class="del" type="submit">Delete</button>
             </form>
           {% endif %}
@@ -135,6 +160,15 @@
     {% endfor %}
   </table>
   </div>
+  {% if pages > 1 %}
+  <nav class="pager" aria-label="History pages">
+    <a class="btn {{ 'off' if not newer_url }}" href="{{ newer_url or '#' }}">← Newer</a>
+    <span>Page {{ page }} of {{ pages }}</span>
+    <a class="btn {{ 'off' if not older_url }}" href="{{ older_url or '#' }}">Older →</a>
+  </nav>
+  {% endif %}
+  {% elif hist %}
+    <div class="card empty">No downloads match your filters. <a href="{{ url_for('index') }}">Clear filters</a></div>
   {% else %}
     <div class="card empty">No downloads yet.</div>
   {% endif %}
@@ -181,6 +215,24 @@
       setTimeout(poll, 700);
     }
     poll();
+
+    // ---- History filters: submit on change, search as you type ----
+    (() => {
+      const form = document.getElementById('hist-filters');
+      if (!form) return;
+      const q = document.getElementById('hq');
+      const submit = () => {  // drop defaults so URLs stay clean
+        const params = new URLSearchParams();
+        if (q.value.trim()) params.set('q', q.value.trim());
+        if (form.status.value !== 'all') params.set('status', form.status.value);
+        location.href = form.action + (params.toString() ? '?' + params : '');
+      };
+      form.addEventListener('submit', e => { e.preventDefault(); submit(); });
+      form.status.addEventListener('change', submit);
+      let timer;
+      q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(submit, 450); });
+      if (q.value) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+    })();
 
     // ---- Bulk URL box ----
     (() => {

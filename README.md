@@ -8,6 +8,7 @@ Flask + SQLite + yt-dlp. Paste Facebook reel URLs, the server downloads the MP4s
 - **Upload list**: drop a `list_for_download.json` (up to 500 URLs) on the Download page — see below
 - **Cancel** running/queued downloads (partial files are cleaned up)
 - **Retry** failed or cancelled downloads, one at a time or all at once (reuses the same history row)
+- **History search & filter**: search by title, URL or ID, filter by status, 25 rows per page
 - **Live progress bar** (percent, size, speed, time left)
 - **Videos library** with thumbnails, search (title / URL / ID), date filter and sort
 - **Player** with prev/next, playlist, speed, loop, auto-play next, keyboard shortcuts (Space, ←/→, F)

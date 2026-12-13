@@ -993,3 +993,95 @@ def test_retry_all_none(client):
     r = client.post("/retry-failed", follow_redirects=True)
     assert b"Nothing to retry" in r.data
     assert 'action="/retry-failed"' not in client.get("/").data.decode()
+
+
+# ---------- History search / filter / paging ----------
+def seed_history(n_success=3, n_failed=2, n_running=1, n_cancelled=1):
+    with sqlite3.connect(appmod.DB_PATH) as db:
+        i = 0
+        for status, n in (("success", n_success), ("failed", n_failed),
+                          ("downloading", n_running), ("cancelled", n_cancelled)):
+            for _ in range(n):
+                i += 1
+                db.execute("INSERT INTO downloads (url, title, status, created_at) VALUES (?, ?, ?, '2026-01-01')",
+                           (f"https://www.facebook.com/reel/{1000 + i}", f"{status} clip {i}", status))
+
+
+def history_ids(html):
+    import re
+    return [int(x) for x in re.findall(r"<tr[^>]*>\s*<td>(\d+)</td>", html)]
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("", [7, 6, 5, 4, 3, 2, 1]),
+    ("?status=success", [3, 2, 1]),
+    ("?status=failed", [7, 5, 4]),          # failed includes cancelled
+    ("?status=downloading", [6]),
+    ("?q=clip+2", [2]),
+    ("?q=reel/1005", [5]),                   # matches URL
+    ("?q=FAILED", [5, 4]),                   # case-insensitive title match
+    ("?q=clip&status=success", [3, 2, 1]),
+    ("?status=bogus", [7, 6, 5, 4, 3, 2, 1]),  # unknown status ignored
+])
+def test_history_filters(client, query, expected):
+    seed_history()
+    assert history_ids(client.get("/" + query).data.decode()) == expected
+
+
+def test_history_like_wildcards_escaped(client):
+    seed_history()
+    assert history_ids(client.get("/?q=%25").data.decode()) == []
+    assert history_ids(client.get("/?q=_").data.decode()) == []
+
+
+def test_history_paging(client, monkeypatch):
+    monkeypatch.setattr(appmod, "HISTORY_PAGE", 3)
+    seed_history()  # 7 rows -> 3 pages
+    html = client.get("/").data.decode()
+    assert history_ids(html) == [7, 6, 5] and "Page 1 of 3" in html and 'href="/?page=2"' in html
+    html = client.get("/?page=3").data.decode()
+    assert history_ids(html) == [1] and 'href="/?page=2"' in html
+    assert history_ids(client.get("/?page=99").data.decode()) == [1]   # clamped to last page
+    assert history_ids(client.get("/?page=abc").data.decode()) == [7, 6, 5]
+    html = client.get("/?status=success&page=2").data.decode()
+    assert history_ids(html) == [3, 2, 1] and "Page 1 of" not in html  # fits one page: clamped, no pager
+
+
+def test_history_pager_keeps_filters(client, monkeypatch):
+    monkeypatch.setattr(appmod, "HISTORY_PAGE", 1)
+    seed_history()
+    html = client.get("/?q=clip&status=failed").data.decode()
+    assert 'href="/?q=clip&amp;status=failed&amp;page=2"' in html
+    assert 'value="clip"' in html and '<option value="failed" selected' in html
+
+
+def test_history_no_matches(client):
+    seed_history()
+    html = client.get("/?q=nothing-matches").data.decode()
+    assert "No downloads match" in html and history_ids(html) == []
+
+
+def test_history_search_escaped(client):
+    seed_history()
+    html = client.get('/?q="><script>x</script>').data.decode()
+    assert "<script>x</script>" not in html
+
+
+def test_row_actions_return_to_filtered_view(client, monkeypatch):
+    seed_history()
+    monkeypatch.setattr(appmod, "download_reel", failing_download)
+    html = client.get("/?q=clip&status=failed&page=1").data.decode()
+    assert '<input type="hidden" name="back_q" value="clip">' in html
+    r = client.post("/retry/4", data={"back_q": "clip", "back_status": "failed", "back_page": "2"})
+    assert r.headers["Location"].endswith("/?q=clip&status=failed&page=2")
+    r = client.post("/delete/4", data={"back_status": "success"})
+    assert r.headers["Location"].endswith("/?status=success")
+    r = client.post("/cancel/6", data={"back_status": "evil"})
+    assert r.headers["Location"].endswith("/")
+
+
+def test_counts_cover_all_rows_not_just_page(client, monkeypatch):
+    monkeypatch.setattr(appmod, "HISTORY_PAGE", 1)
+    seed_history(n_running=2, n_failed=2, n_cancelled=1)
+    html = client.get("/?status=success").data.decode()
+    assert "Retry all failed (3)" in html and "Cancel all (2)" in html
