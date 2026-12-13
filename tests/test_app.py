@@ -22,6 +22,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(appmod, "start_job", appmod.run_job)
     appmod.PROGRESS.clear()
     appmod.THUMB_FAILED.clear()
+    appmod.CANCELLED.clear()
+    appmod.JOB_FILES.clear()
     monkeypatch.setattr(appmod, "JOB_SLOTS", appmod.JobLimiter(2))
     # Never hit the network for thumbnails in tests unless a test opts in
     monkeypatch.setattr(appmod, "fetch_thumbnail", lambda url: (_ for _ in ()).throw(RuntimeError("offline")))
@@ -393,6 +395,153 @@ def test_limiter_raise_wakes_queued_jobs():
     for t in ts:
         t.join(2)
     assert lim.active == 0
+
+
+# ---------- Cancel ----------
+def threaded_jobs(monkeypatch):
+    import threading
+    monkeypatch.setattr(appmod, "start_job", lambda i, u: threading.Thread(target=appmod.run_job, args=(i, u),
+                                                                          daemon=True).start())
+
+
+def wait_for(cond, timeout=5.0):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def endless_download(dl_dir, started):
+    """Fake yt-dlp: writes a .part file and keeps reporting progress until the hook raises."""
+    import time
+
+    def _f(url, progress_hook=None):
+        vid = url.rstrip("/").rsplit("/", 1)[-1]
+        final = os.path.join(dl_dir, f"{vid}.mp4")
+        part = final + ".part"
+        with open(part, "wb") as f:
+            f.write(b"\x00" * 10)
+        started.append(vid)
+        for i in range(200):  # ~10s max
+            progress_hook({"status": "downloading", "downloaded_bytes": i, "total_bytes": 1000,
+                           "filename": final, "tmpfilename": part})
+            time.sleep(0.05)
+        raise AssertionError("download was never cancelled")
+    return _f
+
+
+def test_cancel_running_download(client, monkeypatch):
+    threaded_jobs(monkeypatch)
+    started = []
+    monkeypatch.setattr(appmod, "download_reel", endless_download(appmod.DOWNLOAD_DIR, started))
+    client.post("/download", data={"url": "https://www.facebook.com/reel/77"})
+    assert wait_for(lambda: started)
+    part = os.path.join(appmod.DOWNLOAD_DIR, "77.mp4.part")
+    thumb_file = os.path.join(appmod.DOWNLOAD_DIR, "77.jpg")
+    open(thumb_file, "wb").close()  # yt-dlp writes the thumbnail first
+    assert os.path.exists(part)
+
+    html = client.get("/").data.decode()
+    assert 'action="/cancel/1"' in html and 'action="/delete/1"' not in html  # Cancel instead of Delete
+
+    r = client.post("/cancel/1", follow_redirects=True)
+    assert b"Download cancelled." in r.data
+    assert rows()[0]["status"] == "cancelled" and rows()[0]["error"] == "Cancelled by user"
+    # worker stops, cleans the partial file and frees its slot
+    assert wait_for(lambda: not os.path.exists(part) and not os.path.exists(thumb_file))
+    assert wait_for(lambda: appmod.JOB_SLOTS.active == 0 and 1 not in appmod.PROGRESS and not appmod.CANCELLED)
+    assert rows()[0]["status"] == "cancelled"  # not overwritten with 'failed'
+    assert 'action="/delete/1"' in client.get("/").data.decode()
+
+
+def test_cancel_keeps_thumbnail_of_existing_video(client, monkeypatch):
+    """Cancelling a re-download must not delete the thumbnail/video an earlier row still uses."""
+    threaded_jobs(monkeypatch)
+    for name in ("77.mp4", "77.jpg"):
+        open(os.path.join(appmod.DOWNLOAD_DIR, name), "wb").close()
+    started = []
+    monkeypatch.setattr(appmod, "download_reel", endless_download(appmod.DOWNLOAD_DIR, started))
+    client.post("/download", data={"url": "https://www.facebook.com/reel/77"})
+    assert wait_for(lambda: started)
+    client.post("/cancel/1")
+    assert wait_for(lambda: appmod.JOB_SLOTS.active == 0 and not appmod.PROGRESS)
+    assert os.path.exists(os.path.join(appmod.DOWNLOAD_DIR, "77.mp4"))
+    assert os.path.exists(os.path.join(appmod.DOWNLOAD_DIR, "77.jpg"))
+    assert not os.path.exists(os.path.join(appmod.DOWNLOAD_DIR, "77.mp4.part"))
+
+
+def test_cancel_queued_download_never_starts(client, monkeypatch):
+    threaded_jobs(monkeypatch)
+    monkeypatch.setattr(appmod, "JOB_SLOTS", appmod.JobLimiter(1))
+    started = []
+    monkeypatch.setattr(appmod, "download_reel", endless_download(appmod.DOWNLOAD_DIR, started))
+    client.post("/download", data={"urls": "https://www.facebook.com/reel/1\nhttps://www.facebook.com/reel/2"})
+    assert wait_for(lambda: started == ["1"])
+    assert wait_for(lambda: appmod.PROGRESS.get(2, {}).get("phase") == "queued")
+
+    client.post("/cancel/2")
+    assert rows()[1]["status"] == "cancelled"
+    assert wait_for(lambda: 2 not in appmod.PROGRESS)  # queued thread exited
+    assert started == ["1"]                              # job 2 never started downloading
+    assert rows()[0]["status"] == "downloading"          # job 1 unaffected
+    client.post("/cancel/1")
+    assert wait_for(lambda: appmod.JOB_SLOTS.active == 0)
+
+
+def test_cancel_all(client, monkeypatch):
+    threaded_jobs(monkeypatch)
+    started = []
+    monkeypatch.setattr(appmod, "download_reel", endless_download(appmod.DOWNLOAD_DIR, started))
+    client.post("/download", data={"urls": "\n".join(f"https://www.facebook.com/reel/{i}" for i in range(1, 5))})
+    assert wait_for(lambda: len(started) == 2)  # 2 running, 2 queued
+    html = client.get("/").data.decode()
+    assert "Cancel all (4)" in html
+    r = client.post("/cancel-all", follow_redirects=True)
+    assert b"Cancelled 4 downloads." in r.data
+    assert [x["status"] for x in rows()] == ["cancelled"] * 4
+    assert wait_for(lambda: appmod.JOB_SLOTS.active == 0 and not appmod.PROGRESS)
+    assert len(started) == 2
+    assert b"Cancel all" not in client.get("/").data
+
+
+def test_cancel_all_none_active(client):
+    assert b"No active downloads." in client.post("/cancel-all", follow_redirects=True).data
+
+
+def test_cancel_finished_or_missing(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    for i in (1, 999):
+        assert b"Nothing to cancel" in client.post(f"/cancel/{i}", follow_redirects=True).data
+    assert rows()[0]["status"] == "success"
+
+
+def test_redownload_after_cancel(client, monkeypatch):
+    insert_downloading()
+    client.post("/cancel/1")
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    r = client.post("/download", data={"url": URL}, follow_redirects=True)
+    assert b"Started 1 download." in r.data and rows()[1]["status"] == "success"
+
+
+def test_cancel_race_finished_download_kept(client, monkeypatch):
+    """If the download completes before the cancel is noticed, keep the finished file as success."""
+    def finishes_anyway(url, progress_hook=None):
+        appmod.CANCELLED.add(1)
+        return fake_download(appmod.DOWNLOAD_DIR)(url)
+    monkeypatch.setattr(appmod, "download_reel", finishes_anyway)
+    client.post("/download", data={"url": URL})
+    assert rows()[0]["status"] == "success" and rows()[0]["error"] is None
+
+
+def test_clear_failed_includes_cancelled(client):
+    insert_downloading()
+    client.post("/cancel/1")
+    assert b"Removed 1 failed entry" in client.post("/settings/clear-failed", follow_redirects=True).data
+    assert rows() == []
 
 
 # ---------- Docker support ----------

@@ -69,9 +69,9 @@
       <h2>Maintenance</h2>
       <p class="desc">Clean up history and caches.</p>
       <div class="maint">
-        <div>Clear failed downloads <small>{{ info.failed }} failed entr{{ 'y' if info.failed == 1 else 'ies' }} in history (files are not affected)</small></div>
+        <div>Clear failed &amp; cancelled downloads <small>{{ info.failed }} failed entr{{ 'y' if info.failed == 1 else 'ies' }} in history (files are not affected)</small></div>
         <form method="post" action="{{ url_for('settings_clear_failed') }}"
-              onsubmit="return confirm('Remove all failed entries from history?')">
+              onsubmit="return confirm('Remove all failed and cancelled entries from history?')">
           <button class="del" type="submit" {{ 'disabled' if not info.failed }}>Clear failed</button>
         </form>
       </div>

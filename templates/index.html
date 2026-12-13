@@ -16,6 +16,9 @@
     .bar.indeterminate > div { width: 30%; animation: slide 1.2s infinite linear; }
     @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
     .pinfo { font-size: .8rem; color: var(--sub); margin-top: 4px; }
+    button.cancel { background: var(--err-bg); color: var(--err); padding: 6px 10px; font-weight: 500; }
+    button.cancel:hover { filter: brightness(.95); }
+    td.cancelled { color: var(--muted); }
 {% endblock %}
 
 {% block content %}
@@ -34,7 +37,16 @@
     </div>
   </div>
 
-  <h2>History</h2>
+  {% set active_count = rows | selectattr('status', 'equalto', 'downloading') | list | length %}
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:10px">
+    <h2>History</h2>
+    {% if active_count > 1 %}
+      <form method="post" action="{{ url_for('cancel_all') }}"
+            onsubmit="return confirm('Cancel all {{ active_count }} active downloads?')">
+        <button class="cancel" type="submit">✕ Cancel all ({{ active_count }})</button>
+      </form>
+    {% endif %}
+  </div>
   {% if rows %}
   <div class="card" style="padding:4px 8px; overflow-x:auto">
   <table>
@@ -45,13 +57,13 @@
       <td>
         {{ r.title or '-' }}<br>
         <span class="muted">{{ r.url }}</span>
-        {% if r.error %}<br><span class="muted fail">{{ r.error }}</span>{% endif %}
+        {% if r.error %}<br><span class="muted {{ 'fail' if r.status == 'failed' }}">{{ r.error }}</span>{% endif %}
         {% if r.status == 'downloading' %}
           <div class="bar indeterminate"><div></div></div>
           <div class="pinfo">Starting...</div>
         {% endif %}
       </td>
-      <td class="{{ {'success': 'ok', 'downloading': 'run'}.get(r.status, 'fail') }}">{{ r.status }}</td>
+      <td class="{{ {'success': 'ok', 'downloading': 'run', 'cancelled': 'cancelled'}.get(r.status, 'fail') }}">{{ r.status }}</td>
       <td>{{ r.filesize | filesize }}</td>
       <td>{{ r.created_at }}</td>
       <td>
@@ -60,9 +72,15 @@
             <a class="btn primary" href="{{ url_for('play', item_id=r.id) }}">▶ Play</a>
             <a class="btn" href="{{ url_for('get_file', item_id=r.id) }}">Save</a>
           {% endif %}
-          <form method="post" action="{{ url_for('delete', item_id=r.id) }}" style="display:inline">
-            <button class="del" type="submit">Delete</button>
-          </form>
+          {% if r.status == 'downloading' %}
+            <form method="post" action="{{ url_for('cancel', item_id=r.id) }}" style="display:inline">
+              <button class="cancel" type="submit" title="Stop this download">✕ Cancel</button>
+            </form>
+          {% else %}
+            <form method="post" action="{{ url_for('delete', item_id=r.id) }}" style="display:inline">
+              <button class="del" type="submit">Delete</button>
+            </form>
+          {% endif %}
         </div>
       </td>
     </tr>

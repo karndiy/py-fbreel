@@ -41,16 +41,40 @@ class JobLimiter:
             self.limit = limit
             self._cond.notify_all()  # wake queued jobs if the limit went up
 
-    def __enter__(self):
+    def acquire(self, abort=lambda: False) -> bool:
+        """Wait for a free slot. Returns False (without taking a slot) if abort() becomes true."""
         with self._cond:
             while self.active >= self.limit:
-                self._cond.wait()
+                if abort():
+                    return False
+                self._cond.wait(0.5)  # timeout so a cancelled queued job notices quickly
+            if abort():
+                return False
             self.active += 1
+            return True
 
-    def __exit__(self, *_exc):
+    def release(self):
         with self._cond:
             self.active -= 1
             self._cond.notify_all()
+
+    def wake(self):
+        with self._cond:
+            self._cond.notify_all()
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *_exc):
+        self.release()
+
+
+class Cancelled(yt_dlp.utils.DownloadCancelled):
+    """Raised from the progress hook to stop a running download."""
+
+
+CANCELLED: set[int] = set()     # job ids the user cancelled
+JOB_FILES: dict[int, set] = {}  # job id -> temp/partial files yt-dlp reported (for cleanup)
 
 
 # ---------- Settings ----------
@@ -140,6 +164,13 @@ def set_progress(item_id: int, **values):
 
 def make_progress_hook(item_id: int):
     def hook(d):
+        with PROGRESS_LOCK:
+            files = JOB_FILES.setdefault(item_id, set())
+            for key in ("tmpfilename", "filename"):
+                if d.get(key):
+                    files.add(d[key])
+        if item_id in CANCELLED and d["status"] == "downloading":
+            raise Cancelled("Cancelled by user")
         if d["status"] == "downloading":
             done = d.get("downloaded_bytes") or 0
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
@@ -213,29 +244,63 @@ def fetch_thumbnail(url: str):
 def run_job(item_id: int, url: str):
     """Background worker: wait for a free slot, download, then store the result in SQLite."""
     set_progress(item_id, phase="queued", percent=None)
-    with JOB_SLOTS:
-        set_progress(item_id, phase="starting", percent=None)
-        _run_job(item_id, url)
+    try:
+        if not JOB_SLOTS.acquire(abort=lambda: item_id in CANCELLED):
+            return  # cancelled while queued; status already set by the cancel route
+        try:
+            set_progress(item_id, phase="starting", percent=None)
+            _run_job(item_id, url)
+        finally:
+            JOB_SLOTS.release()
+    finally:
+        with PROGRESS_LOCK:
+            PROGRESS.pop(item_id, None)
+            JOB_FILES.pop(item_id, None)
+        CANCELLED.discard(item_id)
+
+
+def cleanup_partial_files(item_id: int):
+    """Delete yt-dlp's partial files of a cancelled job (never complete videos used by other rows)."""
+    with PROGRESS_LOCK:
+        files = set(JOB_FILES.get(item_id, ()))
+    doomed = set()
+    for f in files:
+        doomed.update(p for p in (f, f + ".part", f + ".ytdl") if p.endswith((".part", ".ytdl")))
+        # yt-dlp writes the thumbnail before the video; drop it unless a finished video uses it
+        stem, ext = os.path.splitext(f)
+        if ext == ".mp4" and not os.path.exists(f):
+            doomed.update(stem + e for e in IMG_EXTS)
+    for p in doomed:
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
 
 def _run_job(item_id: int, url: str):
     db = connect()
     try:
+        if item_id in CANCELLED:
+            return
         result = download_reel(url, make_progress_hook(item_id))
         filename = os.path.basename(result["path"])
         size = os.path.getsize(result["path"]) if os.path.exists(result["path"]) else None
+        # Finished before the cancel was noticed: the file is complete, so keep it as a success.
         db.execute(
-            "UPDATE downloads SET video_id = ?, title = ?, filename = ?, filesize = ?, status = 'success'"
+            "UPDATE downloads SET video_id = ?, title = ?, filename = ?, filesize = ?, status = 'success', error = NULL"
             " WHERE id = ?",
             (result["video_id"], result["title"][:200], filename, size, item_id),
         )
     except Exception as exc:  # noqa: BLE001 - MVP: record any failure
-        db.execute("UPDATE downloads SET status = 'failed', error = ? WHERE id = ?", (str(exc)[:500], item_id))
+        if item_id in CANCELLED:
+            cleanup_partial_files(item_id)  # status was already set to 'cancelled' by the route
+        else:
+            db.execute("UPDATE downloads SET status = 'failed', error = ? WHERE id = ? AND status = 'downloading'",
+                       (str(exc)[:500], item_id))
     finally:
         db.commit()
         db.close()
-        with PROGRESS_LOCK:
-            PROGRESS.pop(item_id, None)
 
 
 def start_job(item_id: int, url: str):
@@ -443,7 +508,7 @@ def settings():
         "used": used,
         "files": files,
         "free": shutil.disk_usage(DOWNLOAD_DIR).free,
-        "failed": db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'failed'").fetchone()[0],
+        "failed": db.execute("SELECT COUNT(*) FROM downloads WHERE status IN ('failed', 'cancelled')").fetchone()[0],
         "running": db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'downloading'").fetchone()[0],
         "thumb_failed": len(THUMB_FAILED),
         "ytdlp": yt_dlp.version.__version__,
@@ -469,7 +534,7 @@ def settings_save():
 @app.post("/settings/clear-failed")
 def settings_clear_failed():
     db = get_db()
-    n = db.execute("DELETE FROM downloads WHERE status = 'failed'").rowcount
+    n = db.execute("DELETE FROM downloads WHERE status IN ('failed', 'cancelled')").rowcount
     db.commit()
     flash(f"Removed {n} failed entr{'y' if n == 1 else 'ies'} from history.", "success")
     return redirect(url_for("settings"))
@@ -481,6 +546,40 @@ def settings_retry_thumbnails():
     THUMB_FAILED.clear()
     flash(f"Thumbnails will be fetched again for {n} video{'s' if n != 1 else ''}.", "success")
     return redirect(url_for("settings"))
+
+
+def cancel_jobs(ids: list[int]) -> int:
+    """Mark jobs cancelled. Queued ones never start; running ones stop at the next progress update."""
+    if not ids:
+        return 0
+    db = get_db()
+    marks = ",".join("?" * len(ids))
+    running = [r["id"] for r in db.execute(
+        f"SELECT id FROM downloads WHERE status = 'downloading' AND id IN ({marks})", ids)]
+    if running:
+        CANCELLED.update(running)
+        db.execute(f"UPDATE downloads SET status = 'cancelled', error = 'Cancelled by user'"
+                   f" WHERE id IN ({','.join('?' * len(running))})", running)
+        db.commit()
+        JOB_SLOTS.wake()
+    return len(running)
+
+
+@app.post("/cancel/<int:item_id>")
+def cancel(item_id):
+    if cancel_jobs([item_id]):
+        flash("Download cancelled.", "success")
+    else:
+        flash("Nothing to cancel: that download already finished.", "error")
+    return redirect(url_for("index"))
+
+
+@app.post("/cancel-all")
+def cancel_all():
+    ids = [r["id"] for r in get_db().execute("SELECT id FROM downloads WHERE status = 'downloading'")]
+    n = cancel_jobs(ids)
+    flash(f"Cancelled {n} download{'s' if n != 1 else ''}." if n else "No active downloads.", "success" if n else "error")
+    return redirect(url_for("index"))
 
 
 @app.get("/healthz")
