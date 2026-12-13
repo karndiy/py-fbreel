@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}Download · Reel Downloader{% endblock %}
+
+{% block styles %}
+    form.dl { display: flex; gap: 8px; align-items: flex-start; }
+    form.dl textarea { flex: 1; padding: 10px; font-size: 1rem; border: 1px solid var(--input-border); border-radius: 6px;
+                       background: var(--input-bg); color: var(--text); font-family: inherit; resize: vertical;
+                       min-height: 44px; max-height: 320px; line-height: 1.4; }
+    .hint { font-size: .8rem; color: var(--muted); margin-top: 8px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .hint .cnt.bad { color: var(--err); }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    .actions { white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+    .bar { height: 10px; background: var(--soft); border-radius: 5px; overflow: hidden; margin-top: 6px; }
+    .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+    .bar.indeterminate > div { width: 30%; animation: slide 1.2s infinite linear; }
+    @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+    .pinfo { font-size: .8rem; color: var(--sub); margin-top: 4px; }
+{% endblock %}
+
+{% block content %}
+  <h1>Download a Facebook Reel</h1>
+
+  <div class="card" style="margin-bottom:16px">
+    <form class="dl" id="dl-form" method="post" action="{{ url_for('download') }}">
+      <textarea name="urls" id="urls" rows="1" required aria-label="Facebook URLs"
+                placeholder="Paste one or more Facebook reel URLs (one per line)"></textarea>
+      <button type="submit" id="dl-btn">Download</button>
+    </form>
+    <div class="hint">
+      <span>Enter = download · Shift+Enter = new line · max 50 URLs, 2 download at a time</span>
+      <span class="cnt" id="url-count"></span>
+    </div>
+  </div>
+
+  <h2>History</h2>
+  {% if rows %}
+  <div class="card" style="padding:4px 8px; overflow-x:auto">
+  <table>
+    <tr><th>#</th><th>Title / URL</th><th>Status</th><th>Size</th><th>Date</th><th></th></tr>
+    {% for r in rows %}
+    <tr {% if r.status == 'downloading' %}class="job" data-id="{{ r.id }}"{% endif %}>
+      <td>{{ r.id }}</td>
+      <td>
+        {{ r.title or '-' }}<br>
+        <span class="muted">{{ r.url }}</span>
+        {% if r.error %}<br><span class="muted fail">{{ r.error }}</span>{% endif %}
+        {% if r.status == 'downloading' %}
+          <div class="bar indeterminate"><div></div></div>
+          <div class="pinfo">Starting...</div>
+        {% endif %}
+      </td>
+      <td class="{{ {'success': 'ok', 'downloading': 'run'}.get(r.status, 'fail') }}">{{ r.status }}</td>
+      <td>{{ r.filesize | filesize }}</td>
+      <td>{{ r.created_at }}</td>
+      <td>
+        <div class="actions">
+          {% if r.status == 'success' %}
+            <a class="btn primary" href="{{ url_for('play', item_id=r.id) }}">▶ Play</a>
+            <a class="btn" href="{{ url_for('get_file', item_id=r.id) }}">Save</a>
+          {% endif %}
+          <form method="post" action="{{ url_for('delete', item_id=r.id) }}" style="display:inline">
+            <button class="del" type="submit">Delete</button>
+          </form>
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  {% else %}
+    <div class="card empty">No downloads yet.</div>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    const fmtBytes = n => {
+      if (!n) return '?';
+      const u = ['B', 'KB', 'MB', 'GB']; let i = 0;
+      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+      return n.toFixed(1) + ' ' + u[i];
+    };
+    const fmtEta = s => s == null ? '' : (s >= 60 ? Math.floor(s / 60) + 'm ' : '') + Math.round(s % 60) + 's left';
+
+    async function poll() {
+      const rows = [...document.querySelectorAll('tr.job')];
+      if (!rows.length) return;
+      try {
+        const res = await fetch('{{ url_for("api_progress") }}?ids=' + rows.map(r => r.dataset.id).join(','));
+        const data = await res.json();
+        for (const row of rows) {
+          const p = data[row.dataset.id];
+          if (!p || p.status !== 'downloading') { location.reload(); return; }  // finished or failed
+          const bar = row.querySelector('.bar'), info = row.querySelector('.pinfo');
+          if (p.percent != null) {
+            bar.classList.remove('indeterminate');
+            bar.firstElementChild.style.width = p.percent + '%';
+          }
+          if (p.phase === 'downloading') {
+            info.textContent = (p.percent != null ? p.percent.toFixed(1) + '% · ' : '') +
+              fmtBytes(p.downloaded) + ' / ' + fmtBytes(p.total) +
+              (p.speed ? ' · ' + fmtBytes(p.speed) + '/s' : '') +
+              (p.eta != null ? ' · ' + fmtEta(p.eta) : '');
+          } else if (p.phase === 'queued') {
+            info.textContent = '⏳ Queued — waiting for a free slot...';
+          } else if (p.phase === 'processing') {
+            info.textContent = '100% · Finishing...';
+          } else {
+            info.textContent = 'Fetching video info...';
+          }
+        }
+      } catch (e) { /* server busy or restarting; try again */ }
+      setTimeout(poll, 700);
+    }
+    poll();
+
+    // ---- Bulk URL box ----
+    (() => {
+      const form = document.getElementById('dl-form'), ta = document.getElementById('urls');
+      const btn = document.getElementById('dl-btn'), cnt = document.getElementById('url-count');
+      const FB = /^https?:\/\/(www\.|m\.|web\.)?(facebook\.com|fb\.watch)\//i;
+      const parse = () => [...new Set(ta.value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean))];
+
+      const update = () => {
+        // auto-grow
+        ta.style.height = 'auto';
+        ta.style.height = Math.min(ta.scrollHeight + 2, 320) + 'px';
+        const urls = parse(), bad = urls.filter(u => !FB.test(u)).length, good = urls.length - bad;
+        cnt.textContent = urls.length ? `${good} URL${good !== 1 ? 's' : ''} ready` + (bad ? ` · ${bad} invalid` : '') : '';
+        cnt.classList.toggle('bad', bad > 0);
+        btn.textContent = good > 1 ? `Download ${good}` : 'Download';
+      };
+      ta.addEventListener('input', update);
+      ta.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+      });
+      form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = 'Starting...'; });
+      update();
+    })();
+  </script>
+{% endblock %}

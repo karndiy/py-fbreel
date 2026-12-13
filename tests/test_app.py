@@ -1,0 +1,532 @@
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime, timedelta
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import app as appmod  # noqa: E402
+
+URL = "https://www.facebook.com/reel/1703420091390637"
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    dl = tmp_path / "downloads"
+    dl.mkdir()
+    monkeypatch.setattr(appmod, "DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setattr(appmod, "DOWNLOAD_DIR", str(dl))
+    # Run jobs synchronously so tests are deterministic
+    monkeypatch.setattr(appmod, "start_job", appmod.run_job)
+    appmod.PROGRESS.clear()
+    appmod.THUMB_FAILED.clear()
+    # Never hit the network for thumbnails in tests unless a test opts in
+    monkeypatch.setattr(appmod, "fetch_thumbnail", lambda url: (_ for _ in ()).throw(RuntimeError("offline")))
+    appmod.init_db()
+    appmod.app.config["TESTING"] = True
+    with appmod.app.test_client() as c:
+        yield c
+
+
+def fake_download(dl_dir, title="Test reel"):
+    def _f(url, progress_hook=None):
+        path = os.path.join(dl_dir, "1703420091390637.mp4")
+        if progress_hook:
+            progress_hook({"status": "downloading", "downloaded_bytes": 1024, "total_bytes": 2048,
+                           "speed": 512.0, "eta": 2})
+            progress_hook({"status": "finished"})
+        with open(path, "wb") as f:
+            f.write(b"\x00" * 2048)
+        return {"video_id": "1703420091390637", "title": title, "path": path}
+    return _f
+
+
+def rows():
+    with sqlite3.connect(appmod.DB_PATH) as db:
+        db.row_factory = sqlite3.Row
+        return db.execute("SELECT * FROM downloads ORDER BY id").fetchall()
+
+
+def insert_downloading(url=URL):
+    with sqlite3.connect(appmod.DB_PATH) as db:
+        return db.execute("INSERT INTO downloads (url, status, created_at) VALUES (?, 'downloading', 'now')",
+                          (url,)).lastrowid
+
+
+def test_theme_switcher_present(client):
+    html = client.get("/").data
+    for t in (b"light", b"warm", b"dark"):
+        assert b'data-set-theme="' + t + b'"' in html
+        assert b'[data-theme="' + t + b'"]' in html
+    assert b"localStorage.getItem('theme')" in html
+
+
+def test_sidebar_nav_and_count(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    html = client.get("/").data.decode()
+    assert 'class="sidebar"' in html and 'href="/videos"' in html
+    assert '<span class="count">1</span>' in html
+    assert 'href="/" class="active"' in html
+    assert 'href="/videos" class="active"' in client.get("/videos").data.decode()
+
+
+def test_videos_empty(client):
+    assert b"No videos yet" in client.get("/videos").data
+
+
+def test_videos_and_play(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    client.post("/download", data={"url": URL})
+    grid = client.get("/videos").data.decode()
+    assert 'href="/play/1"' in grid and 'href="/play/2"' in grid and 'src="/thumb/1"' in grid and 'data-video="/stream/1#t=1"' in grid
+
+    # Newest first: 2 then 1 -> on /play/2 there's Next (1) but no Prev
+    page = client.get("/play/2").data.decode()
+    assert 'id="player" src="/stream/2"' in page
+    assert 'href="/play/1" id="next-link"' in page and "Prev" not in page
+    page1 = client.get("/play/1").data.decode()
+    assert 'href="/play/2">⏮ Prev' in page1 and 'id="next-link"' not in page1
+
+    # History table has Play button
+    assert b'href="/play/1"' in client.get("/").data
+
+
+def test_play_missing_redirects(client, monkeypatch):
+    r = client.get("/play/42", follow_redirects=True)
+    assert b"Video not found" in r.data
+    # failed rows are not playable
+    def boom(url, progress_hook=None):
+        raise RuntimeError("x")
+    monkeypatch.setattr(appmod, "download_reel", boom)
+    client.post("/download", data={"url": URL})
+    assert client.get("/play/1").status_code == 302
+    assert client.get("/stream/1").status_code == 404
+
+
+def test_stream_inline_and_range(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    r = client.get("/stream/1")
+    assert r.status_code == 200 and r.mimetype == "video/mp4"
+    assert "attachment" not in r.headers.get("Content-Disposition", "")
+    r.close()
+    r = client.get("/stream/1", headers={"Range": "bytes=100-199"})
+    assert r.status_code == 206 and len(r.data) == 100
+    assert r.headers["Content-Range"] == "bytes 100-199/2048"
+    r.close()
+
+
+def test_stream_file_deleted_from_disk(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    os.remove(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4"))
+    assert client.get("/stream/1").status_code == 404
+    assert b"No videos yet" in client.get("/videos").data
+
+
+def seed_videos(tmp_dir):
+    """Insert 3 playable videos with different titles/sizes/dates; returns nothing."""
+    today = datetime.now()
+    data = [  # (video_id, title, size, created_at)
+        ("111", "Cat compilation funny", 3000, (today - timedelta(days=40)).isoformat(timespec="seconds")),
+        ("222", "Dog training tips", 1000, (today - timedelta(days=3)).isoformat(timespec="seconds")),
+        ("333", "SS3 EP.2 การเปลี่ยนแปลง", 2000, today.isoformat(timespec="seconds")),
+    ]
+    with sqlite3.connect(appmod.DB_PATH) as db:
+        for vid, title, size, created in data:
+            with open(os.path.join(tmp_dir, f"{vid}.mp4"), "wb") as f:
+                f.write(b"\x00" * size)
+            db.execute("INSERT INTO downloads (url, video_id, title, filename, filesize, status, created_at)"
+                       " VALUES (?, ?, ?, ?, ?, 'success', ?)",
+                       (f"https://www.facebook.com/reel/{vid}", vid, title, f"{vid}.mp4", size, created))
+
+
+def tile_order(html):
+    return re.findall(r'class="tile" href="/play/(\d+)', html)
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("", ["3", "2", "1"]),                       # default newest first
+    ("?q=cat", ["1"]),                           # title, case-insensitive
+    ("?q=CAT", ["1"]),
+    ("?q=reel/222", ["2"]),                      # url
+    ("?q=333", ["3"]),                           # video id
+    ("?q=การเปลี่ยน", ["3"]),                      # Thai text
+    ("?q=nomatch", []),
+    ("?period=today", ["3"]),
+    ("?period=7d", ["3", "2"]),
+    ("?period=30d", ["3", "2"]),
+    ("?sort=oldest", ["1", "2", "3"]),
+    ("?sort=largest", ["1", "3", "2"]),
+    ("?sort=smallest", ["2", "3", "1"]),
+    ("?sort=title", ["1", "2", "3"]),
+    ("?q=ti&sort=oldest", ["1", "2"]),           # 'compilation' + 'training'
+    ("?q=ti&period=7d&sort=oldest", ["2"]),       # combined: 'Dog training tips' (cat is 40d old)
+    ("?sort=bogus&period=bogus", ["3", "2", "1"]),  # invalid values ignored
+])
+def test_videos_search_filter_sort(client, query, expected):
+    seed_videos(appmod.DOWNLOAD_DIR)
+    html = client.get("/videos" + query).data.decode()
+    assert tile_order(html) == expected
+    assert f"Showing {len(expected)} of 3 videos" in html
+    if not expected:
+        assert "No videos match your filters" in html
+
+
+def test_videos_filter_ui_state(client):
+    seed_videos(appmod.DOWNLOAD_DIR)
+    html = client.get("/videos?q=dog&sort=largest").data.decode()
+    assert 'value="dog"' in html and '<option value="largest" selected' in html
+    assert "Clear filters" in html
+    assert 'href="/play/2?q=dog&amp;sort=largest"' in html  # filter carried to play links
+    assert "Clear filters" not in client.get("/videos").data.decode()
+
+
+def test_search_input_escaped(client):
+    seed_videos(appmod.DOWNLOAD_DIR)
+    html = client.get('/videos?q="><script>alert(1)</script>').data.decode()
+    assert "<script>alert(1)</script>" not in html
+
+
+def test_play_respects_filter(client):
+    seed_videos(appmod.DOWNLOAD_DIR)
+    # Filter 7d sorted oldest -> [2, 3]; on 2, next is 3 with filter kept, playlist has 2 items
+    html = client.get("/play/2?period=7d&sort=oldest").data.decode()
+    assert 'href="/play/3?sort=oldest&amp;period=7d" id="next-link"' in html \
+        or 'href="/play/3?period=7d&amp;sort=oldest" id="next-link"' in html
+    assert "Prev" not in html and len(re.findall(r'class="item', html)) == 2
+    assert "show all" in html
+
+
+def test_play_outside_filter_falls_back_to_all(client):
+    seed_videos(appmod.DOWNLOAD_DIR)
+    html = client.get("/play/1?q=dog").data.decode()  # video 1 doesn't match 'dog'
+    assert 'id="player" src="/stream/1"' in html and len(re.findall(r'class="item', html)) == 3
+
+
+# ---------- Thumbnails ----------
+JPEG = b"\xff\xd8\xff\xe0fakejpeg"
+
+
+def test_thumb_served_from_disk(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    with open(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.jpg"), "wb") as f:
+        f.write(JPEG)
+    r = client.get("/thumb/1")
+    assert r.status_code == 200 and r.mimetype == "image/jpeg" and r.data == JPEG
+    assert "max-age=86400" in r.headers["Cache-Control"]
+    r.close()
+
+
+@pytest.mark.parametrize("ext,mime", [(".webp", "image/webp"), (".png", "image/png")])
+def test_thumb_other_formats(client, monkeypatch, ext, mime):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    open(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637" + ext), "wb").close()
+    r = client.get("/thumb/1")
+    assert r.status_code == 200 and r.mimetype == mime
+    r.close()
+
+
+def test_thumb_fetched_lazily_once(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        with open(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.jpg"), "wb") as f:
+            f.write(JPEG)
+    monkeypatch.setattr(appmod, "fetch_thumbnail", fetch)
+    for _ in range(3):
+        r = client.get("/thumb/1")
+        assert r.status_code == 200
+        r.close()
+    assert calls == [URL]  # fetched once, then served from disk
+
+
+def test_thumb_fetch_failure_cached(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    calls = []
+
+    def fail(url):
+        calls.append(url)
+        raise RuntimeError("no thumbnail")
+    monkeypatch.setattr(appmod, "fetch_thumbnail", fail)
+    assert client.get("/thumb/1").status_code == 404
+    assert client.get("/thumb/1").status_code == 404
+    assert len(calls) == 1  # not retried on every page load
+
+
+def test_thumb_not_for_missing_or_failed(client):
+    assert client.get("/thumb/999").status_code == 404
+
+
+def test_thumb_in_playlist_and_poster(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    html = client.get("/play/1").data.decode()
+    assert 'poster="/thumb/1"' in html and 'onerror="thumbFallback(this)"' in html
+
+
+def test_delete_removes_thumbnail(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    thumb_file = os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.jpg")
+    open(thumb_file, "wb").close()
+    client.post("/delete/1")
+    assert not os.path.exists(thumb_file)
+
+
+def test_index_empty(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert b"No downloads yet" in r.data
+
+
+@pytest.mark.parametrize("bad", ["notaurl", "https://youtube.com/watch?v=x", "https://evil.com/facebook.com/reel/1",
+                                 "javascript:alert(1)"])
+def test_rejects_invalid_url(client, bad):
+    for field in ("url", "urls"):
+        r = client.post("/download", data={field: bad}, follow_redirects=True)
+        assert b"Please enter a valid Facebook URL" in r.data
+    assert rows() == []
+
+
+@pytest.mark.parametrize("empty", ["", "   ", "\n\n , "])
+def test_rejects_empty(client, empty):
+    r = client.post("/download", data={"urls": empty}, follow_redirects=True)
+    assert b"at least one Facebook URL" in r.data and rows() == []
+
+
+# ---------- Bulk ----------
+def multi_fake_download(dl_dir):
+    def _f(url, progress_hook=None):
+        vid = url.rstrip("/").rsplit("/", 1)[-1]
+        path = os.path.join(dl_dir, f"{vid}.mp4")
+        with open(path, "wb") as f:
+            f.write(b"\x00" * 100)
+        return {"video_id": vid, "title": f"Reel {vid}", "path": path}
+    return _f
+
+
+def test_parse_urls():
+    text = " https://fb.watch/a/\nhttps://fb.watch/b/ , https://fb.watch/a/\r\n\n\thttps://fb.watch/c/,https://fb.watch/d/ "
+    assert appmod.parse_urls(text) == ["https://fb.watch/a/", "https://fb.watch/b/", "https://fb.watch/c/",
+                                       "https://fb.watch/d/"]
+    assert appmod.parse_urls("") == [] and appmod.parse_urls(None) == []
+
+
+def test_bulk_download_all_valid(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
+    text = "https://www.facebook.com/reel/1\nhttps://www.facebook.com/reel/2\nhttps://www.facebook.com/reel/3"
+    r = client.post("/download", data={"urls": text}, follow_redirects=True)
+    assert b"Started 3 downloads (2 at a time, rest queued)." in r.data
+    rs = rows()
+    assert [x["url"][-1] for x in rs] == ["1", "2", "3"]
+    assert all(x["status"] == "success" for x in rs)
+    assert {x["filename"] for x in rs} == {"1.mp4", "2.mp4", "3.mp4"}
+
+
+def test_bulk_mixed_invalid_duplicate_and_busy(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
+    insert_downloading("https://www.facebook.com/reel/9")  # already running
+    text = ("https://www.facebook.com/reel/1, https://www.facebook.com/reel/1 "   # duplicate in batch
+            "https://youtube.com/x notaurl https://www.facebook.com/reel/9 https://fb.watch/2/")
+    html = client.post("/download", data={"urls": text}, follow_redirects=True).data.decode()
+    assert "Started 2 downloads." in html
+    assert "Skipped 1 already downloading: https://www.facebook.com/reel/9" in html
+    assert "Skipped 2 invalid URLs: https://youtube.com/x, notaurl" in html
+    urls = [x["url"] for x in rows()]
+    assert urls.count("https://www.facebook.com/reel/1") == 1 and "https://fb.watch/2/" in urls
+    assert len(urls) == 3  # running 9 + two new
+
+
+def test_bulk_all_invalid(client):
+    html = client.post("/download", data={"urls": "a b c"}, follow_redirects=True).data.decode()
+    assert "Skipped 3 invalid URLs" in html and "Started" not in html and rows() == []
+
+
+def test_bulk_too_many(client):
+    text = "\n".join(f"https://www.facebook.com/reel/{i}" for i in range(appmod.MAX_BATCH + 1))
+    html = client.post("/download", data={"urls": text}, follow_redirects=True).data.decode()
+    assert f"Too many URLs ({appmod.MAX_BATCH + 1})" in html and rows() == []
+
+
+def test_bulk_xss_in_invalid_url_escaped(client):
+    html = client.post("/download", data={"urls": "<script>alert(1)</script>"}, follow_redirects=True).data.decode()
+    assert "<script>alert(1)</script>" not in html
+
+
+def test_bulk_concurrency_limit_real_threads(client, monkeypatch):
+    """With real threads, never more than MAX_PARALLEL downloads run at once; extra jobs show 'queued'."""
+    import threading
+    import time
+    monkeypatch.setattr(appmod, "start_job", lambda i, u: threading.Thread(target=appmod.run_job, args=(i, u),
+                                                                          daemon=True).start())
+    monkeypatch.setattr(appmod, "JOB_SLOTS", threading.BoundedSemaphore(2))
+    release = threading.Event()
+    active, peak, lock = [0], [0], threading.Lock()
+    inner = multi_fake_download(appmod.DOWNLOAD_DIR)
+
+    def slow(url, progress_hook=None):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        release.wait(5)
+        with lock:
+            active[0] -= 1
+        return inner(url)
+    monkeypatch.setattr(appmod, "download_reel", slow)
+
+    text = "\n".join(f"https://www.facebook.com/reel/{i}" for i in range(1, 6))
+    client.post("/download", data={"urls": text})
+    time.sleep(0.3)
+    phases = client.get("/api/progress?ids=1,2,3,4,5").get_json()
+    assert sum(p.get("phase") == "queued" for p in phases.values()) == 3
+    assert all(p["status"] == "downloading" for p in phases.values())
+
+    release.set()
+    for _ in range(50):
+        if all(r["status"] == "success" for r in rows()):
+            break
+        time.sleep(0.1)
+    assert all(r["status"] == "success" for r in rows()) and len(rows()) == 5
+    assert peak[0] == 2
+
+
+@pytest.mark.parametrize("good", [URL, "https://fb.watch/abc123/", "https://m.facebook.com/reel/1", "http://web.facebook.com/reel/1"])
+def test_accepts_fb_urls(client, monkeypatch, good):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": good})
+    assert rows()[0]["status"] == "success"
+
+
+def test_download_success_and_file_served(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    r = client.post("/download", data={"url": URL}, follow_redirects=True)
+    assert b"Started 1 download." in r.data
+    assert b"Test reel" in r.data and b"2.0 KB" in r.data
+    row = rows()[0]
+    assert row["status"] == "success" and row["filename"] == "1703420091390637.mp4" and row["filesize"] == 2048
+    assert appmod.PROGRESS == {}  # cleaned up after job
+
+    f = client.get(f"/file/{row['id']}")
+    assert f.status_code == 200
+    assert "attachment" in f.headers["Content-Disposition"]
+    assert len(f.data) == 2048
+    f.close()
+
+
+def test_download_failure_recorded(client, monkeypatch):
+    def boom(url, progress_hook=None):
+        raise RuntimeError("Cannot parse data")
+    monkeypatch.setattr(appmod, "download_reel", boom)
+    r = client.post("/download", data={"url": URL}, follow_redirects=True)
+    assert b"Cannot parse data" in r.data
+    row = rows()[0]
+    assert row["status"] == "failed" and row["error"] == "Cannot parse data" and row["filename"] is None
+    assert appmod.PROGRESS == {}
+
+
+def test_running_row_renders_progress_bar(client):
+    item = insert_downloading()
+    html = client.get("/").data
+    assert f'data-id="{item}"'.encode() in html and b'class="bar' in html
+
+
+def test_progress_api(client):
+    item = insert_downloading()
+    appmod.make_progress_hook(item)({"status": "downloading", "downloaded_bytes": 250, "total_bytes": 1000,
+                                     "speed": 100.0, "eta": 7})
+    data = client.get(f"/api/progress?ids={item},999,abc").get_json()
+    assert list(data) == [str(item)]  # unknown/invalid ids ignored
+    p = data[str(item)]
+    assert p["status"] == "downloading" and p["percent"] == 25.0 and p["downloaded"] == 250 \
+        and p["total"] == 1000 and p["eta"] == 7
+
+
+def test_progress_hook_estimate_and_unknown_total(client):
+    hook = appmod.make_progress_hook(1)
+    hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes_estimate": 200})
+    assert appmod.PROGRESS[1]["percent"] == 25.0
+    hook({"status": "downloading", "downloaded_bytes": 50})
+    assert appmod.PROGRESS[1]["percent"] is None
+    hook({"status": "finished"})
+    assert appmod.PROGRESS[1]["phase"] == "processing" and appmod.PROGRESS[1]["percent"] == 100.0
+
+
+def test_progress_api_empty(client):
+    assert client.get("/api/progress").get_json() == {}
+
+
+def test_duplicate_running_url_rejected(client, monkeypatch):
+    insert_downloading()
+    called = []
+    monkeypatch.setattr(appmod, "start_job", lambda *a: called.append(a))
+    r = client.post("/download", data={"url": URL}, follow_redirects=True)
+    assert b"already downloading" in r.data and not called and len(rows()) == 1
+
+
+def test_cannot_delete_running(client):
+    item = insert_downloading()
+    r = client.post(f"/delete/{item}", follow_redirects=True)
+    assert b"while downloading" in r.data and len(rows()) == 1
+
+
+def test_interrupted_jobs_marked_failed_on_start(client):
+    insert_downloading()
+    appmod.init_db()
+    assert rows()[0]["status"] == "failed" and "Interrupted" in rows()[0]["error"]
+
+
+def test_file_missing_record_or_disk(client, monkeypatch):
+    assert b"File not found" in client.get("/file/999", follow_redirects=True).data
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    os.remove(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4"))
+    assert b"removed from disk" in client.get("/file/1", follow_redirects=True).data
+
+
+def test_delete_keeps_shared_file_until_last_record(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    client.post("/download", data={"url": URL})
+    path = os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4")
+
+    client.post("/delete/1")
+    assert len(rows()) == 1 and os.path.exists(path)
+    client.post("/delete/2")
+    assert rows() == [] and not os.path.exists(path)
+
+
+def test_delete_nonexistent_is_safe(client):
+    assert client.post("/delete/12345").status_code == 302
+
+
+def test_title_html_escaped(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR, "<script>alert(1)</script>"))
+    r = client.post("/download", data={"url": URL}, follow_redirects=True)
+    assert b"<script>alert(1)</script>" not in r.data
+    assert b"&lt;script&gt;" in r.data
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("89K views · 1.1K reactions | Cool reel | Page", "Cool reel | Page"),
+    ("1,234 views · 5 reactions | Hi", "Hi"),
+    ("Plain title", "Plain title"),
+    ("", "Facebook Reel"),
+])
+def test_clean_title(raw, expected):
+    assert appmod.clean_title(raw) == expected
+
+
+def test_filesize_filter():
+    f = appmod.filesize_filter
+    assert f(None) == "-" and f(500) == "500.0 B" and f(2048) == "2.0 KB" and f(496655367) == "473.6 MB"

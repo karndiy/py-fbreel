@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Reel Downloader{% endblock %}</title>
+  <script>
+    // Apply saved theme before first paint (no flash)
+    document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';
+  </script>
+  <style>
+    :root, [data-theme="light"] {
+      --bg: #f5f6f7; --panel: #ffffff; --text: #222222; --muted: #888888; --sub: #555555; --border: #e6e7e9;
+      --input-bg: #ffffff; --input-border: #cccccc;
+      --accent: #1877f2; --accent-text: #ffffff; --soft: #e4e6eb; --soft-text: #333333;
+      --ok: #1e6b1e; --ok-bg: #e7f6e7; --err: #aa1111; --err-bg: #fdeaea;
+      color-scheme: light;
+    }
+    [data-theme="warm"] {
+      --bg: #f6ead6; --panel: #fbf3e4; --text: #3b2f25; --muted: #9a8570; --sub: #6b5848; --border: #ead9bf;
+      --input-bg: #fffaf0; --input-border: #d9c2a0;
+      --accent: #c8642c; --accent-text: #ffffff; --soft: #efdfc4; --soft-text: #4a3a2c;
+      --ok: #4f7a28; --ok-bg: #e6efd3; --err: #a3342a; --err-bg: #f6dcd2;
+      color-scheme: light;
+    }
+    [data-theme="dark"] {
+      --bg: #18191a; --panel: #242526; --text: #e4e6eb; --muted: #8a8d91; --sub: #b0b3b8; --border: #3a3b3c;
+      --input-bg: #3a3b3c; --input-border: #4e4f50;
+      --accent: #2d88ff; --accent-text: #ffffff; --soft: #3a3b3c; --soft-text: #e4e6eb;
+      --ok: #5fd068; --ok-bg: #1f3322; --err: #ff6b6b; --err-bg: #3b1f1f;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html { background: var(--bg); }
+    body { margin: 0; font-family: system-ui, sans-serif; color: var(--text); background: var(--bg);
+           transition: background .2s, color .2s; }
+    a { color: var(--accent); }
+
+    /* ---- Sidebar ---- */
+    .sidebar { position: fixed; inset: 0 auto 0 0; width: 230px; background: var(--panel); border-right: 1px solid var(--border);
+               display: flex; flex-direction: column; padding: 18px 12px; z-index: 20; transition: transform .25s; }
+    .brand { font-weight: 700; font-size: 1.1rem; padding: 4px 10px 18px; display: flex; align-items: center; gap: 8px; }
+    .brand .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); color: var(--accent-text);
+                   display: grid; place-items: center; font-size: .9rem; }
+    .nav a { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; color: var(--text);
+             text-decoration: none; margin-bottom: 4px; font-weight: 500; }
+    .nav a:hover { background: var(--soft); }
+    .nav a.active { background: var(--accent); color: var(--accent-text); }
+    .nav .count { margin-left: auto; font-size: .75rem; background: var(--soft); color: var(--soft-text);
+                  border-radius: 10px; padding: 1px 8px; }
+    .nav a.active .count { background: rgba(255,255,255,.25); color: var(--accent-text); }
+    .side-bottom { margin-top: auto; }
+    .side-label { font-size: .75rem; color: var(--muted); padding: 0 10px 6px; text-transform: uppercase; letter-spacing: .05em; }
+    .themes { display: flex; flex-direction: column; gap: 2px; }
+    .themes button { text-align: left; background: transparent; color: var(--text); padding: 8px 12px; font-size: .9rem; }
+    .themes button:hover { background: var(--soft); }
+    .themes button[aria-pressed="true"] { background: var(--soft); font-weight: 600; }
+    .themes button[aria-pressed="true"]::after { content: " ✓"; color: var(--accent); }
+
+    .topbar { display: none; }
+    .backdrop { display: none; }
+    main { margin-left: 230px; padding: 32px 36px; max-width: 1200px; }
+
+    @media (max-width: 800px) {
+      .sidebar { transform: translateX(-100%); }
+      body.nav-open .sidebar { transform: none; }
+      body.nav-open .backdrop { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 10; }
+      .topbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel);
+                border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+      .topbar button { background: transparent; color: var(--text); font-size: 1.4rem; padding: 2px 8px; }
+      main { margin-left: 0; padding: 18px 14px; }
+    }
+
+    /* ---- Shared components ---- */
+    h1 { font-size: 1.6rem; margin: 0 0 20px; }
+    h2 { font-size: 1.2rem; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    button { padding: 10px 16px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-text); cursor: pointer; font: inherit; }
+    button:disabled { opacity: .6; cursor: wait; }
+    button.del { background: var(--soft); color: var(--soft-text); padding: 6px 10px; }
+    .btn { display: inline-block; padding: 6px 12px; border-radius: 6px; background: var(--soft); color: var(--soft-text);
+           text-decoration: none; font-size: .9rem; }
+    .btn.primary { background: var(--accent); color: var(--accent-text); }
+    .flash { padding: 10px 12px; border-radius: 6px; margin-bottom: 8px; }
+    .flash.success { background: var(--ok-bg); color: var(--ok); }
+    .flash.error { background: var(--err-bg); color: var(--err); word-break: break-word; }
+    .ok { color: var(--ok); } .fail { color: var(--err); } .run { color: var(--accent); }
+    .muted { color: var(--muted); font-size: .8rem; word-break: break-all; }
+    .empty { text-align: center; padding: 50px 20px; color: var(--muted); }
+    {% block styles %}{% endblock %}
+  </style>
+</head>
+<body>
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><span class="logo">▶</span> Reel Downloader</div>
+    <nav class="nav">
+      <a href="{{ url_for('index') }}" class="{{ 'active' if active == 'download' }}">⬇️ Download</a>
+      <a href="{{ url_for('videos') }}" class="{{ 'active' if active == 'videos' }}">🎬 Videos
+        <span class="count">{{ video_count }}</span></a>
+    </nav>
+    <div class="side-bottom">
+      <div class="side-label">Theme</div>
+      <div class="themes" role="group" aria-label="Theme">
+        <button type="button" data-set-theme="light">☀️ Light</button>
+        <button type="button" data-set-theme="warm">🍂 Warm</button>
+        <button type="button" data-set-theme="dark">🌙 Dark</button>
+      </div>
+    </div>
+  </aside>
+  <div class="backdrop" onclick="document.body.classList.remove('nav-open')"></div>
+
+  <div class="topbar">
+    <button type="button" aria-label="Menu" onclick="document.body.classList.toggle('nav-open')">☰</button>
+    <strong>Reel Downloader</strong>
+  </div>
+
+  <main>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for cat, msg in messages %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <script>
+    // If a thumbnail image can't load, show a frame from the video instead
+    function thumbFallback(img) {
+      const v = document.createElement('video');
+      v.src = img.dataset.video; v.preload = 'metadata'; v.muted = true; v.playsInline = true;
+      v.className = img.className;
+      img.replaceWith(v);
+    }
+    (() => {
+      const btns = document.querySelectorAll('[data-set-theme]');
+      const apply = t => {
+        document.documentElement.dataset.theme = t;
+        localStorage.setItem('theme', t);
+        btns.forEach(b => b.setAttribute('aria-pressed', b.dataset.setTheme === t));
+      };
+      btns.forEach(b => b.addEventListener('click', () => apply(b.dataset.setTheme)));
+      apply(document.documentElement.dataset.theme);
+    })();
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

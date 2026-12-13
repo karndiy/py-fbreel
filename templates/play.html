@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}{{ (v.title or 'Play')[:60] }} · Reel Downloader{% endblock %}
+
+{% block styles %}
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+    @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+    .player { background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; }
+    .player video { width: 100%; max-height: 78vh; display: block; background: #000; }
+    .title { font-size: 1.05rem; margin: 14px 0 6px; white-space: pre-wrap; word-break: break-word; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+    .controls select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--input-border);
+                       background: var(--input-bg); color: var(--text); font: inherit; font-size: .9rem; }
+    .controls label { font-size: .9rem; color: var(--sub); display: inline-flex; align-items: center; gap: 6px; }
+    .upnext h2 { margin-top: 0; }
+    .item { display: flex; gap: 10px; padding: 8px; border-radius: 8px; text-decoration: none; color: var(--text); }
+    .item:hover { background: var(--soft); }
+    .item.current { background: var(--soft); outline: 2px solid var(--accent); }
+    .item img, .item video { width: 60px; height: 96px; object-fit: contain; border-radius: 6px; background: #000; flex: none; pointer-events: none; }
+    .item .t { font-size: .85rem; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+{% endblock %}
+
+{% block content %}
+  <div class="layout">
+    <section>
+      <div class="player">
+        <video id="player" src="{{ url_for('stream', item_id=v.id) }}" poster="{{ url_for('thumb', item_id=v.id) }}"
+               controls autoplay playsinline></video>
+      </div>
+      <div class="title">{{ v.title or 'Facebook Reel' }}</div>
+      <div class="muted">{{ v.filesize | filesize }} · Downloaded {{ v.created_at }} ·
+        <a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">Original on Facebook ↗</a></div>
+
+      <div class="controls">
+        <a class="btn" href="{{ url_for('videos', **filters) }}">← Back to videos</a>
+        {% if prev_id %}<a class="btn" href="{{ url_for('play', item_id=prev_id, **filters) }}">⏮ Prev</a>{% endif %}
+        {% if next_id %}<a class="btn" href="{{ url_for('play', item_id=next_id, **filters) }}" id="next-link">Next ⏭</a>{% endif %}
+        <label>Speed
+          <select id="speed">
+            {% for s in ['0.5', '0.75', '1', '1.25', '1.5', '2'] %}<option value="{{ s }}" {{ 'selected' if s == '1' }}>{{ s }}×</option>{% endfor %}
+          </select>
+        </label>
+        <label><input type="checkbox" id="loop"> Loop</label>
+        <label><input type="checkbox" id="autonext"> Auto-play next</label>
+        <a class="btn" href="{{ url_for('get_file', item_id=v.id) }}">⬇ Save .mp4</a>
+      </div>
+    </section>
+
+    <aside class="upnext card">
+      <h2>Playlist <span class="muted">({{ items|length }})</span></h2>
+      {% if filters %}
+        <div class="muted" style="margin:-8px 0 10px">
+          Filtered{% if filters.q %}: “{{ filters.q }}”{% endif %} ·
+          <a href="{{ url_for('play', item_id=v.id) }}">show all</a>
+        </div>
+      {% endif %}
+      {% for o in items %}
+        <a class="item {{ 'current' if o.id == v.id }}" href="{{ url_for('play', item_id=o.id, **filters) }}">
+          <img src="{{ url_for('thumb', item_id=o.id) }}" alt="" loading="lazy"
+               data-video="{{ url_for('stream', item_id=o.id) }}#t=1" onerror="thumbFallback(this)">
+          <div>
+            <div class="t">{{ o.title or 'Facebook Reel' }}</div>
+            <div class="muted">{{ o.filesize | filesize }}</div>
+          </div>
+        </a>
+      {% endfor %}
+    </aside>
+  </div>
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    (() => {
+      const video = document.getElementById('player');
+      const speed = document.getElementById('speed');
+      const loop = document.getElementById('loop');
+      const autonext = document.getElementById('autonext');
+      const next = document.getElementById('next-link');
+
+      // Remember player settings between videos
+      speed.value = localStorage.getItem('speed') || '1';
+      loop.checked = localStorage.getItem('loop') === '1';
+      autonext.checked = localStorage.getItem('autonext') === '1';
+      const sync = () => { video.playbackRate = +speed.value; video.loop = loop.checked; };
+      sync();
+      video.addEventListener('loadedmetadata', sync);
+
+      speed.onchange = () => { localStorage.setItem('speed', speed.value); sync(); };
+      loop.onchange = () => { localStorage.setItem('loop', loop.checked ? '1' : '0'); sync(); };
+      autonext.onchange = () => localStorage.setItem('autonext', autonext.checked ? '1' : '0');
+      video.addEventListener('ended', () => { if (autonext.checked && next) location.href = next.href; });
+
+      // Keyboard: space = play/pause, ←/→ = seek 5s, f = fullscreen
+      document.addEventListener('keydown', e => {
+        if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+        if (e.key === ' ') { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+        else if (e.key === 'ArrowRight') video.currentTime += 5;
+        else if (e.key === 'ArrowLeft') video.currentTime -= 5;
+        else if (e.key === 'f') document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen();
+      });
+    })();
+  </script>
+{% endblock %}

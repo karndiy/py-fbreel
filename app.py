@@ -1,0 +1,437 @@
+"""Facebook Reel Downloader - MVP (Flask + SQLite + yt-dlp) with live progress."""
+import os
+import re
+import shutil
+import sqlite3
+import threading
+from datetime import datetime, timedelta
+
+from flask import Flask, flash, g, jsonify, redirect, render_template, request, send_file, url_for
+import yt_dlp
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "reel.db")
+DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+
+FB_URL_RE = re.compile(r"^https?://(www\.|m\.|web\.)?(facebook\.com|fb\.watch)/", re.I)
+
+app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-me")
+
+# In-memory live progress of running jobs: {item_id: {...}}
+PROGRESS: dict[int, dict] = {}
+PROGRESS_LOCK = threading.Lock()
+
+MAX_PARALLEL = int(os.environ.get("MAX_PARALLEL", "2"))  # downloads running at the same time
+JOB_SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
+MAX_BATCH = 50  # max URLs per submit
+
+
+# ---------- Database ----------
+def connect():
+    db = sqlite3.connect(DB_PATH, timeout=10)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def get_db():
+    if "db" not in g:
+        g.db = connect()
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(_exc):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db():
+    with connect() as db:
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS downloads (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                url        TEXT NOT NULL,
+                video_id   TEXT,
+                title      TEXT,
+                filename   TEXT,
+                filesize   INTEGER,
+                status     TEXT NOT NULL,      -- downloading | success | failed
+                error      TEXT,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        # Jobs that were running when the server stopped can never finish.
+        db.execute(
+            "UPDATE downloads SET status = 'failed', error = 'Interrupted (server restarted)'"
+            " WHERE status = 'downloading'"
+        )
+
+
+# ---------- Downloader ----------
+def set_progress(item_id: int, **values):
+    with PROGRESS_LOCK:
+        PROGRESS.setdefault(item_id, {}).update(values)
+
+
+def make_progress_hook(item_id: int):
+    def hook(d):
+        if d["status"] == "downloading":
+            done = d.get("downloaded_bytes") or 0
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            set_progress(
+                item_id,
+                phase="downloading",
+                downloaded=done,
+                total=total,
+                percent=round(done * 100 / total, 1) if total else None,
+                speed=d.get("speed"),
+                eta=d.get("eta"),
+            )
+        elif d["status"] == "finished":
+            set_progress(item_id, phase="processing", percent=100.0, eta=0)
+    return hook
+
+
+def download_reel(url: str, progress_hook=None) -> dict:
+    """Download a Facebook reel with yt-dlp. Returns info dict incl. local filepath."""
+    has_ffmpeg = shutil.which("ffmpeg") is not None
+    opts = {
+        "outtmpl": os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s"),
+        # With ffmpeg: best video+audio merged. Without: best single-file mp4 (no merge needed).
+        "format": "bestvideo+bestaudio/best" if has_ffmpeg else "best[ext=mp4]/best",
+        "merge_output_format": "mp4",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "writethumbnail": True,  # saves <id>.jpg next to the video
+        "progress_hooks": [progress_hook] if progress_hook else [],
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        path = info.get("requested_downloads", [{}])[0].get("filepath") or ydl.prepare_filename(info)
+    return {
+        "video_id": info.get("id"),
+        "title": clean_title(info.get("title") or info.get("description") or ""),
+        "path": path,
+    }
+
+
+def fetch_thumbnail(url: str):
+    """Download only the thumbnail (for videos downloaded before thumbnails were saved)."""
+    opts = {
+        "outtmpl": os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s"),
+        "skip_download": True,
+        "writethumbnail": True,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        ydl.extract_info(url, download=True)
+
+
+def run_job(item_id: int, url: str):
+    """Background worker: wait for a free slot, download, then store the result in SQLite."""
+    set_progress(item_id, phase="queued", percent=None)
+    with JOB_SLOTS:
+        set_progress(item_id, phase="starting", percent=None)
+        _run_job(item_id, url)
+
+
+def _run_job(item_id: int, url: str):
+    db = connect()
+    try:
+        result = download_reel(url, make_progress_hook(item_id))
+        filename = os.path.basename(result["path"])
+        size = os.path.getsize(result["path"]) if os.path.exists(result["path"]) else None
+        db.execute(
+            "UPDATE downloads SET video_id = ?, title = ?, filename = ?, filesize = ?, status = 'success'"
+            " WHERE id = ?",
+            (result["video_id"], result["title"][:200], filename, size, item_id),
+        )
+    except Exception as exc:  # noqa: BLE001 - MVP: record any failure
+        db.execute("UPDATE downloads SET status = 'failed', error = ? WHERE id = ?", (str(exc)[:500], item_id))
+    finally:
+        db.commit()
+        db.close()
+        with PROGRESS_LOCK:
+            PROGRESS.pop(item_id, None)
+
+
+def start_job(item_id: int, url: str):
+    threading.Thread(target=run_job, args=(item_id, url), daemon=True).start()
+
+
+def clean_title(title: str) -> str:
+    """Strip Facebook's '89K views · 1.1K reactions | ' prefix."""
+    title = re.sub(r"^[\d.,]+[KMB]?\s+views?\s*·\s*[\d.,]+[KMB]?\s+reactions?\s*\|\s*", "", title.strip(), flags=re.I)
+    return title.strip() or "Facebook Reel"
+
+
+# ---------- Helpers ----------
+def file_path_for(row):
+    """Absolute path of a row's video file, or None if it has none / it's missing on disk."""
+    if not row or row["status"] != "success" or not row["filename"]:
+        return None
+    path = os.path.join(DOWNLOAD_DIR, os.path.basename(row["filename"]))
+    return path if os.path.exists(path) else None
+
+
+IMG_MIMES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+IMG_EXTS = tuple(IMG_MIMES)
+THUMB_FAILED: set[int] = set()  # ids whose thumbnail fetch failed (don't retry every page load)
+THUMB_LOCK = threading.Lock()
+
+
+def thumb_path_for(row):
+    """Thumbnail saved next to the video (same name, image extension), or None."""
+    if not row or not row["filename"]:
+        return None
+    stem = os.path.splitext(os.path.basename(row["filename"]))[0]
+    for ext in IMG_EXTS:
+        p = os.path.join(DOWNLOAD_DIR, stem + ext)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def playable_videos():
+    rows = get_db().execute("SELECT * FROM downloads WHERE status = 'success' ORDER BY id DESC").fetchall()
+    return [r for r in rows if file_path_for(r)]
+
+
+SORTS = {
+    "newest": (lambda r: r["id"], True),
+    "oldest": (lambda r: r["id"], False),
+    "largest": (lambda r: r["filesize"] or 0, True),
+    "smallest": (lambda r: r["filesize"] or 0, False),
+    "title": (lambda r: (r["title"] or "").casefold(), False),
+}
+PERIODS = {"all": None, "today": 0, "7d": 7, "30d": 30}
+
+
+def read_filters(args) -> dict:
+    """Normalized filters from query args; only non-default values are kept (for clean URLs)."""
+    f = {}
+    q = (args.get("q") or "").strip()[:100]
+    if q:
+        f["q"] = q
+    if args.get("sort") in SORTS and args.get("sort") != "newest":
+        f["sort"] = args["sort"]
+    if args.get("period") in PERIODS and args.get("period") != "all":
+        f["period"] = args["period"]
+    return f
+
+
+def filter_videos(items, f: dict):
+    q = f.get("q", "").casefold()
+    if q:
+        items = [r for r in items
+                 if any(q in (r[k] or "").casefold() for k in ("title", "url", "video_id"))]
+    days = PERIODS.get(f.get("period", "all"))
+    if days is not None:
+        start = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        items = [r for r in items if r["created_at"][:10] >= start]
+    key, reverse = SORTS[f.get("sort", "newest")]
+    return sorted(items, key=key, reverse=reverse)
+
+
+@app.context_processor
+def inject_counts():
+    count = get_db().execute("SELECT COUNT(*) FROM downloads WHERE status = 'success'").fetchone()[0]
+    return {"video_count": count}
+
+
+# ---------- Routes ----------
+@app.route("/")
+def index():
+    rows = get_db().execute("SELECT * FROM downloads ORDER BY id DESC LIMIT 100").fetchall()
+    return render_template("index.html", rows=rows, active="download")
+
+
+@app.get("/videos")
+def videos():
+    all_items = playable_videos()
+    f = read_filters(request.args)
+    return render_template("videos.html", items=filter_videos(all_items, f), total=len(all_items),
+                           filters=f, active="videos")
+
+
+@app.get("/play/<int:item_id>")
+def play(item_id):
+    f = read_filters(request.args)
+    all_items = playable_videos()
+    items = filter_videos(all_items, f)
+    if item_id not in [r["id"] for r in items]:
+        # Video exists but is outside the current filter: drop the filter rather than fail
+        items, f = filter_videos(all_items, {}), {}
+    ids = [r["id"] for r in items]
+    if item_id not in ids:
+        flash("Video not found or file missing.", "error")
+        return redirect(url_for("videos"))
+    i = ids.index(item_id)
+    return render_template(
+        "play.html", v=items[i], items=items, filters=f, active="videos",
+        prev_id=ids[i - 1] if i > 0 else None,
+        next_id=ids[i + 1] if i + 1 < len(ids) else None,
+    )
+
+
+@app.get("/stream/<int:item_id>")
+def stream(item_id):
+    """Inline video for <video>; supports HTTP Range so seeking works."""
+    row = get_db().execute("SELECT * FROM downloads WHERE id = ?", (item_id,)).fetchone()
+    path = file_path_for(row)
+    if not path:
+        return "Not found", 404
+    return send_file(path, mimetype="video/mp4", conditional=True)
+
+
+def parse_urls(text: str) -> list[str]:
+    """Split pasted text (newlines / spaces / commas) into unique URLs, order kept."""
+    seen, out = set(), []
+    for part in re.split(r"[\s,]+", text or ""):
+        part = part.strip()
+        if part and part not in seen:
+            seen.add(part)
+            out.append(part)
+    return out
+
+
+@app.post("/download")
+def download():
+    # "urls" = textarea (one or many); "url" kept for single-URL clients
+    urls = parse_urls(request.form.get("urls") or request.form.get("url") or "")
+    if not urls:
+        flash("Please enter at least one Facebook URL.", "error")
+        return redirect(url_for("index"))
+    if len(urls) > MAX_BATCH:
+        flash(f"Too many URLs ({len(urls)}). Max {MAX_BATCH} per batch.", "error")
+        return redirect(url_for("index"))
+
+    db = get_db()
+    invalid = [u for u in urls if not FB_URL_RE.match(u)]
+    valid = [u for u in urls if FB_URL_RE.match(u)]
+    # Same URL already running: don't start a second job writing to the same file.
+    running = {r["url"] for r in db.execute("SELECT url FROM downloads WHERE status = 'downloading'")}
+    busy = [u for u in valid if u in running]
+    todo = [u for u in valid if u not in running]
+
+    now = datetime.now().isoformat(timespec="seconds")
+    jobs = []
+    for u in todo:
+        cur = db.execute("INSERT INTO downloads (url, status, created_at) VALUES (?, 'downloading', ?)", (u, now))
+        jobs.append((cur.lastrowid, u))
+    db.commit()
+    for item_id, u in jobs:
+        start_job(item_id, u)
+
+    if len(urls) == 1 and invalid:
+        flash("Please enter a valid Facebook URL (facebook.com / fb.watch).", "error")
+    elif len(urls) == 1 and busy:
+        flash("This URL is already downloading.", "error")
+    else:
+        if jobs:
+            flash(f"Started {len(jobs)} download{'s' if len(jobs) != 1 else ''}"
+                  + (f" ({MAX_PARALLEL} at a time, rest queued)." if len(jobs) > MAX_PARALLEL else "."), "success")
+        if busy:
+            flash(f"Skipped {len(busy)} already downloading: " + ", ".join(busy[:5]), "error")
+        if invalid:
+            flash(f"Skipped {len(invalid)} invalid URL{'s' if len(invalid) != 1 else ''}: "
+                  + ", ".join(invalid[:5]) + (" ..." if len(invalid) > 5 else ""), "error")
+    return redirect(url_for("index"))
+
+
+@app.get("/api/progress")
+def api_progress():
+    """Progress for the given ids: ?ids=1,2,3"""
+    ids = [int(x) for x in request.args.get("ids", "").split(",") if x.strip().isdigit()][:100]
+    if not ids:
+        return jsonify({})
+    marks = ",".join("?" * len(ids))
+    rows = get_db().execute(f"SELECT id, status FROM downloads WHERE id IN ({marks})", ids).fetchall()
+    with PROGRESS_LOCK:
+        live = {k: dict(v) for k, v in PROGRESS.items()}
+    return jsonify({str(r["id"]): {"status": r["status"], **live.get(r["id"], {})} for r in rows})
+
+
+@app.get("/thumb/<int:item_id>")
+def thumb(item_id):
+    """Thumbnail image; fetched from Facebook on first request if it isn't on disk yet."""
+    row = get_db().execute("SELECT * FROM downloads WHERE id = ?", (item_id,)).fetchone()
+    if not file_path_for(row):
+        return "Not found", 404
+    path = thumb_path_for(row)
+    if not path and item_id not in THUMB_FAILED:
+        with THUMB_LOCK:  # one fetch at a time; re-check after waiting
+            path = thumb_path_for(row)
+            if not path and item_id not in THUMB_FAILED:
+                try:
+                    fetch_thumbnail(row["url"])
+                except Exception:  # noqa: BLE001 - fall back to video frame in the UI
+                    pass
+                path = thumb_path_for(row)
+                if not path:
+                    THUMB_FAILED.add(item_id)
+    if not path:
+        return "No thumbnail", 404
+    # Explicit mimetype: Windows' registry often lacks .webp
+    return send_file(path, mimetype=IMG_MIMES[os.path.splitext(path)[1].lower()], max_age=86400)
+
+
+@app.get("/file/<int:item_id>")
+def get_file(item_id):
+    row = get_db().execute("SELECT * FROM downloads WHERE id = ?", (item_id,)).fetchone()
+    if not row or not row["filename"]:
+        flash("File not found.", "error")
+        return redirect(url_for("index"))
+    path = os.path.join(DOWNLOAD_DIR, os.path.basename(row["filename"]))
+    if not os.path.exists(path):
+        flash("File was removed from disk.", "error")
+        return redirect(url_for("index"))
+    return send_file(path, as_attachment=True, download_name=row["filename"])
+
+
+@app.post("/delete/<int:item_id>")
+def delete(item_id):
+    db = get_db()
+    row = db.execute("SELECT filename, status FROM downloads WHERE id = ?", (item_id,)).fetchone()
+    if row and row["status"] == "downloading":
+        flash("Can't delete while downloading.", "error")
+        return redirect(url_for("index"))
+    if row and row["filename"]:
+        path = os.path.join(DOWNLOAD_DIR, os.path.basename(row["filename"]))
+        # Only delete the file if no other record points to it
+        others = db.execute(
+            "SELECT COUNT(*) FROM downloads WHERE filename = ? AND id != ?", (row["filename"], item_id)
+        ).fetchone()[0]
+        if others == 0:
+            thumb_path = thumb_path_for(row)
+            for p in (path, thumb_path):
+                if p and os.path.exists(p):
+                    os.remove(p)
+    db.execute("DELETE FROM downloads WHERE id = ?", (item_id,))
+    db.commit()
+    return redirect(url_for("index"))
+
+
+@app.template_filter("filesize")
+def filesize_filter(n):
+    if not n:
+        return "-"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+init_db()
+
+if __name__ == "__main__":
+    # threaded=True so progress polling works while downloads run
+    app.run(debug=True, port=5000, threaded=True)
