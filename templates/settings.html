@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Settings · Reel Downloader{% endblock %}
+
+{% block styles %}
+    .sections { display: grid; gap: 16px; max-width: 760px; }
+    .card h2 { margin: 0 0 4px; font-size: 1.1rem; }
+    .card .desc { color: var(--sub); font-size: .88rem; margin: 0 0 14px; }
+    .field { display: grid; grid-template-columns: 220px 1fr; gap: 6px 16px; align-items: center; padding: 10px 0;
+             border-top: 1px solid var(--border); }
+    .field:first-of-type { border-top: 0; }
+    .field label { font-weight: 500; }
+    .field .help { grid-column: 2; font-size: .8rem; color: var(--muted); }
+    @media (max-width: 640px) { .field { grid-template-columns: 1fr; } .field .help { grid-column: 1; } }
+    select { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--input-border); background: var(--input-bg);
+             color: var(--text); font: inherit; max-width: 320px; }
+    .seg { display: inline-flex; background: var(--soft); border-radius: 8px; padding: 3px; gap: 2px; }
+    .seg input { display: none; }
+    .seg label { padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: 500; color: var(--soft-text); }
+    .seg input:checked + label { background: var(--accent); color: var(--accent-text); }
+    .actions-row { margin-top: 14px; display: flex; gap: 8px; }
+    dl.info { display: grid; grid-template-columns: 180px 1fr; gap: 8px 16px; margin: 0; font-size: .92rem; }
+    dl.info dt { color: var(--sub); }
+    dl.info dd { margin: 0; word-break: break-all; }
+    @media (max-width: 640px) { dl.info { grid-template-columns: 1fr; } dl.info dd { margin-bottom: 6px; } }
+    .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: .8rem; }
+    .pill.yes { background: var(--ok-bg); color: var(--ok); } .pill.no { background: var(--err-bg); color: var(--err); }
+    .maint { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0;
+             border-top: 1px solid var(--border); flex-wrap: wrap; }
+    .maint:first-of-type { border-top: 0; }
+    .maint small { color: var(--muted); display: block; }
+{% endblock %}
+
+{% block content %}
+  <h1>⚙️ Settings</h1>
+  <div class="sections">
+
+    <form class="card" method="post" action="{{ url_for('settings_save') }}">
+      <h2>Downloads</h2>
+      <p class="desc">Applies to new downloads.</p>
+
+      <div class="field">
+        <label>Parallel downloads</label>
+        <div class="seg" role="radiogroup" aria-label="Parallel downloads">
+          {% for n in parallel_range %}
+            <input type="radio" name="max_parallel" id="par{{ n }}" value="{{ n }}" {{ 'checked' if s.max_parallel == n|string }}>
+            <label for="par{{ n }}">{{ n }}</label>
+          {% endfor %}
+        </div>
+        <div class="help">How many downloads run at the same time; the rest wait in the queue. Takes effect immediately.</div>
+      </div>
+
+      <div class="field">
+        <label for="quality">Video quality</label>
+        <select name="quality" id="quality">
+          {% for key, label in qualities.items() %}
+            <option value="{{ key }}" {{ 'selected' if s.quality == key }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <div class="help">
+          {% if info.ffmpeg %}ffmpeg found: best video and audio streams are merged.
+          {% else %}ffmpeg not found: Facebook's ready-made MP4 (HD or SD) is used, so "Best" and 1080p usually give the same file.{% endif %}
+        </div>
+      </div>
+
+      <div class="actions-row"><button type="submit">Save settings</button></div>
+    </form>
+
+    <div class="card">
+      <h2>Maintenance</h2>
+      <p class="desc">Clean up history and caches.</p>
+      <div class="maint">
+        <div>Clear failed downloads <small>{{ info.failed }} failed entr{{ 'y' if info.failed == 1 else 'ies' }} in history (files are not affected)</small></div>
+        <form method="post" action="{{ url_for('settings_clear_failed') }}"
+              onsubmit="return confirm('Remove all failed entries from history?')">
+          <button class="del" type="submit" {{ 'disabled' if not info.failed }}>Clear failed</button>
+        </form>
+      </div>
+      <div class="maint">
+        <div>Retry missing thumbnails <small>{{ info.thumb_failed }} video{{ 's' if info.thumb_failed != 1 }} couldn't get a thumbnail this session</small></div>
+        <form method="post" action="{{ url_for('settings_retry_thumbnails') }}">
+          <button class="del" type="submit" {{ 'disabled' if not info.thumb_failed }}>Retry</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>System</h2>
+      <p class="desc">Read-only information.</p>
+      <dl class="info">
+        <dt>Data folder</dt><dd>{{ info.data_dir }}</dd>
+        <dt>Downloads folder</dt><dd>{{ info.download_dir }}</dd>
+        <dt>Storage used</dt><dd>{{ info.used | filesize }} in {{ info.files }} file{{ 's' if info.files != 1 }}</dd>
+        <dt>Free disk space</dt><dd>{{ info.free | filesize }}</dd>
+        <dt>Videos / running</dt><dd>{{ video_count }} / {{ info.running }}</dd>
+        <dt>yt-dlp version</dt><dd>{{ info.ytdlp }} <span class="muted">· update: <code>pip install -U yt-dlp</code></span></dd>
+        <dt>ffmpeg</dt><dd><span class="pill {{ 'yes' if info.ffmpeg else 'no' }}">{{ 'installed' if info.ffmpeg else 'not installed' }}</span></dd>
+      </dl>
+    </div>
+
+  </div>
+{% endblock %}

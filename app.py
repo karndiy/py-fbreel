@@ -10,8 +10,10 @@ from flask import Flask, flash, g, jsonify, redirect, render_template, request, 
 import yt_dlp
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "reel.db")
-DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
+# Where reel.db and downloads/ live. Defaults to the project folder; Docker sets DATA_DIR=/data (a volume).
+DATA_DIR = os.environ.get("DATA_DIR", BASE_DIR)
+DB_PATH = os.path.join(DATA_DIR, "reel.db")
+DOWNLOAD_DIR = os.path.join(DATA_DIR, "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 FB_URL_RE = re.compile(r"^https?://(www\.|m\.|web\.)?(facebook\.com|fb\.watch)/", re.I)
@@ -23,9 +25,43 @@ app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-me")
 PROGRESS: dict[int, dict] = {}
 PROGRESS_LOCK = threading.Lock()
 
-MAX_PARALLEL = int(os.environ.get("MAX_PARALLEL", "2"))  # downloads running at the same time
-JOB_SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
 MAX_BATCH = 50  # max URLs per submit
+
+
+class JobLimiter:
+    """Like a semaphore, but the limit can be changed at runtime (from Settings)."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.active = 0
+        self._cond = threading.Condition()
+
+    def set_limit(self, limit: int):
+        with self._cond:
+            self.limit = limit
+            self._cond.notify_all()  # wake queued jobs if the limit went up
+
+    def __enter__(self):
+        with self._cond:
+            while self.active >= self.limit:
+                self._cond.wait()
+            self.active += 1
+
+    def __exit__(self, *_exc):
+        with self._cond:
+            self.active -= 1
+            self._cond.notify_all()
+
+
+# ---------- Settings ----------
+QUALITIES = {"best": "Best available", "1080": "Up to 1080p", "720": "Up to 720p", "480": "Up to 480p (smaller files)"}
+PARALLEL_RANGE = range(1, 6)
+DEFAULT_SETTINGS = {
+    "max_parallel": str(min(max(int(os.environ.get("MAX_PARALLEL", "2")), 1), 5)),
+    "quality": "best",
+}
+
+JOB_SLOTS = JobLimiter(int(DEFAULT_SETTINGS["max_parallel"]))
 
 
 # ---------- Database ----------
@@ -63,11 +99,37 @@ def init_db():
                 created_at TEXT NOT NULL
             )"""
         )
+        db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         # Jobs that were running when the server stopped can never finish.
         db.execute(
             "UPDATE downloads SET status = 'failed', error = 'Interrupted (server restarted)'"
             " WHERE status = 'downloading'"
         )
+    JOB_SLOTS.set_limit(int(get_setting("max_parallel")))
+
+
+def get_settings() -> dict:
+    """All settings: saved values over defaults. Safe to call from worker threads."""
+    db = connect()
+    try:
+        saved = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM settings")}
+    finally:
+        db.close()
+    return {**DEFAULT_SETTINGS, **{k: v for k, v in saved.items() if k in DEFAULT_SETTINGS}}
+
+
+def get_setting(key: str) -> str:
+    return get_settings()[key]
+
+
+def save_settings(values: dict):
+    db = connect()
+    try:
+        db.executemany("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                       list(values.items()))
+        db.commit()
+    finally:
+        db.close()
 
 
 # ---------- Downloader ----------
@@ -95,13 +157,27 @@ def make_progress_hook(item_id: int):
     return hook
 
 
+def format_for(quality: str, has_ffmpeg: bool) -> str:
+    """yt-dlp format string for a quality setting.
+
+    With ffmpeg: best video+audio streams merged. Without: a single file that already has audio.
+    Facebook's single-file formats are 'hd' and 'sd' (often without height info), hence the fallbacks.
+    """
+    if quality not in QUALITIES or quality == "best":
+        return "bestvideo+bestaudio/best" if has_ffmpeg else "best[ext=mp4]/best"
+    h = int(quality)
+    if has_ffmpeg:
+        return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best"
+    low = "sd/" if h <= 480 else ""
+    return f"best[ext=mp4][height<={h}]/{low}best[ext=mp4]/best"
+
+
 def download_reel(url: str, progress_hook=None) -> dict:
     """Download a Facebook reel with yt-dlp. Returns info dict incl. local filepath."""
     has_ffmpeg = shutil.which("ffmpeg") is not None
     opts = {
         "outtmpl": os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s"),
-        # With ffmpeg: best video+audio merged. Without: best single-file mp4 (no merge needed).
-        "format": "bestvideo+bestaudio/best" if has_ffmpeg else "best[ext=mp4]/best",
+        "format": format_for(get_setting("quality"), has_ffmpeg),
         "merge_output_format": "mp4",
         "noplaylist": True,
         "quiet": True,
@@ -243,7 +319,7 @@ def filter_videos(items, f: dict):
 @app.context_processor
 def inject_counts():
     count = get_db().execute("SELECT COUNT(*) FROM downloads WHERE status = 'success'").fetchone()[0]
-    return {"video_count": count}
+    return {"video_count": count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH}
 
 
 # ---------- Routes ----------
@@ -336,14 +412,82 @@ def download():
         flash("This URL is already downloading.", "error")
     else:
         if jobs:
+            limit = JOB_SLOTS.limit
             flash(f"Started {len(jobs)} download{'s' if len(jobs) != 1 else ''}"
-                  + (f" ({MAX_PARALLEL} at a time, rest queued)." if len(jobs) > MAX_PARALLEL else "."), "success")
+                  + (f" ({limit} at a time, rest queued)." if len(jobs) > limit else "."), "success")
         if busy:
             flash(f"Skipped {len(busy)} already downloading: " + ", ".join(busy[:5]), "error")
         if invalid:
             flash(f"Skipped {len(invalid)} invalid URL{'s' if len(invalid) != 1 else ''}: "
                   + ", ".join(invalid[:5]) + (" ..." if len(invalid) > 5 else ""), "error")
     return redirect(url_for("index"))
+
+
+def dir_usage(path: str) -> tuple[int, int]:
+    """(total bytes, file count) of a folder."""
+    total = count = 0
+    for entry in os.scandir(path):
+        if entry.is_file():
+            total += entry.stat().st_size
+            count += 1
+    return total, count
+
+
+@app.get("/settings")
+def settings():
+    db = get_db()
+    used, files = dir_usage(DOWNLOAD_DIR)
+    info = {
+        "data_dir": DATA_DIR,
+        "download_dir": DOWNLOAD_DIR,
+        "used": used,
+        "files": files,
+        "free": shutil.disk_usage(DOWNLOAD_DIR).free,
+        "failed": db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'failed'").fetchone()[0],
+        "running": db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'downloading'").fetchone()[0],
+        "thumb_failed": len(THUMB_FAILED),
+        "ytdlp": yt_dlp.version.__version__,
+        "ffmpeg": shutil.which("ffmpeg") is not None,
+    }
+    return render_template("settings.html", s=get_settings(), info=info, qualities=QUALITIES,
+                           parallel_range=PARALLEL_RANGE, active="settings")
+
+
+@app.post("/settings")
+def settings_save():
+    quality = request.form.get("quality", "")
+    parallel = request.form.get("max_parallel", "")
+    if quality not in QUALITIES or not parallel.isdigit() or int(parallel) not in PARALLEL_RANGE:
+        flash("Invalid settings.", "error")
+        return redirect(url_for("settings"))
+    save_settings({"quality": quality, "max_parallel": parallel})
+    JOB_SLOTS.set_limit(int(parallel))
+    flash("Settings saved.", "success")
+    return redirect(url_for("settings"))
+
+
+@app.post("/settings/clear-failed")
+def settings_clear_failed():
+    db = get_db()
+    n = db.execute("DELETE FROM downloads WHERE status = 'failed'").rowcount
+    db.commit()
+    flash(f"Removed {n} failed entr{'y' if n == 1 else 'ies'} from history.", "success")
+    return redirect(url_for("settings"))
+
+
+@app.post("/settings/retry-thumbnails")
+def settings_retry_thumbnails():
+    n = len(THUMB_FAILED)
+    THUMB_FAILED.clear()
+    flash(f"Thumbnails will be fetched again for {n} video{'s' if n != 1 else ''}.", "success")
+    return redirect(url_for("settings"))
+
+
+@app.get("/healthz")
+def healthz():
+    """Liveness check for Docker: app is up and the database answers."""
+    get_db().execute("SELECT 1").fetchone()
+    return jsonify({"status": "ok"})
 
 
 @app.get("/api/progress")

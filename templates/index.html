@@ -28,7 +28,8 @@
       <button type="submit" id="dl-btn">Download</button>
     </form>
     <div class="hint">
-      <span>Enter = download · Shift+Enter = new line · max 50 URLs, 2 download at a time</span>
+      <span>Enter = download · Shift+Enter = new line · max {{ max_batch }} URLs, {{ max_parallel }} at a time
+        (<a href="{{ url_for('settings') }}">change</a>)</span>
       <span class="cnt" id="url-count"></span>
     </div>
   </div>

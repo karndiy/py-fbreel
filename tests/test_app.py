@@ -22,6 +22,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(appmod, "start_job", appmod.run_job)
     appmod.PROGRESS.clear()
     appmod.THUMB_FAILED.clear()
+    monkeypatch.setattr(appmod, "JOB_SLOTS", appmod.JobLimiter(2))
     # Never hit the network for thumbnails in tests unless a test opts in
     monkeypatch.setattr(appmod, "fetch_thumbnail", lambda url: (_ for _ in ()).throw(RuntimeError("offline")))
     appmod.init_db()
@@ -284,6 +285,133 @@ def test_delete_removes_thumbnail(client, monkeypatch):
     assert not os.path.exists(thumb_file)
 
 
+# ---------- Settings ----------
+def test_settings_page_defaults(client):
+    html = client.get("/settings").data.decode()
+    assert 'href="/settings" class="active"' in html
+    assert 'id="par2" value="2" checked' in html
+    assert '<option value="best" selected' in html
+    assert appmod.yt_dlp.version.__version__ in html and appmod.DOWNLOAD_DIR in html
+
+
+def test_settings_save_and_apply(client):
+    r = client.post("/settings", data={"max_parallel": "4", "quality": "720"}, follow_redirects=True)
+    html = r.data.decode()
+    assert "Settings saved." in html
+    assert 'id="par4" value="4" checked' in html and '<option value="720" selected' in html
+    assert appmod.get_settings() == {"max_parallel": "4", "quality": "720"}
+    assert appmod.JOB_SLOTS.limit == 4
+    assert "4 at a time" in client.get("/").data.decode()
+    # persisted: re-init (like a server restart) keeps them
+    appmod.JOB_SLOTS.set_limit(2)
+    appmod.init_db()
+    assert appmod.JOB_SLOTS.limit == 4
+
+
+@pytest.mark.parametrize("data", [
+    {"max_parallel": "0", "quality": "best"}, {"max_parallel": "6", "quality": "best"},
+    {"max_parallel": "x", "quality": "best"}, {"max_parallel": "2", "quality": "4k"}, {},
+])
+def test_settings_invalid(client, data):
+    r = client.post("/settings", data=data, follow_redirects=True)
+    assert b"Invalid settings." in r.data
+    assert appmod.get_settings() == appmod.DEFAULT_SETTINGS
+
+
+def test_quality_used_by_downloader(client, monkeypatch):
+    captured = {}
+
+    class FakeYDL:
+        def __init__(self, opts):
+            captured.update(opts)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def extract_info(self, url, download):
+            return {"id": "1", "title": "t", "requested_downloads": [{"filepath": "x.mp4"}]}
+    monkeypatch.setattr(appmod.yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(appmod.shutil, "which", lambda name: None)
+    client.post("/settings", data={"max_parallel": "2", "quality": "480"})
+    appmod.download_reel(URL)
+    assert captured["format"] == "best[ext=mp4][height<=480]/sd/best[ext=mp4]/best"
+    assert captured["writethumbnail"] is True
+
+
+@pytest.mark.parametrize("quality,ffmpeg,expected", [
+    ("best", False, "best[ext=mp4]/best"),
+    ("best", True, "bestvideo+bestaudio/best"),
+    ("720", True, "bestvideo[height<=720]+bestaudio/best[height<=720]/best"),
+    ("1080", False, "best[ext=mp4][height<=1080]/best[ext=mp4]/best"),
+    ("480", False, "best[ext=mp4][height<=480]/sd/best[ext=mp4]/best"),
+    ("bogus", False, "best[ext=mp4]/best"),
+])
+def test_format_for(quality, ffmpeg, expected):
+    assert appmod.format_for(quality, ffmpeg) == expected
+
+
+def test_clear_failed(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})  # success
+
+    def boom(url, progress_hook=None):
+        raise RuntimeError("x")
+    monkeypatch.setattr(appmod, "download_reel", boom)
+    client.post("/download", data={"url": URL})
+    client.post("/download", data={"url": URL})
+    assert "2 failed entries" in client.get("/settings").data.decode()
+    r = client.post("/settings/clear-failed", follow_redirects=True)
+    assert b"Removed 2 failed entries" in r.data
+    assert [x["status"] for x in rows()] == ["success"]
+
+
+def test_retry_thumbnails(client):
+    appmod.THUMB_FAILED.update({1, 2, 3})
+    r = client.post("/settings/retry-thumbnails", follow_redirects=True)
+    assert b"fetched again for 3 videos" in r.data and appmod.THUMB_FAILED == set()
+
+
+def test_limiter_raise_wakes_queued_jobs():
+    import threading
+    import time
+    lim = appmod.JobLimiter(1)
+    inside, release = [], threading.Event()
+
+    def worker(n):
+        with lim:
+            inside.append(n)
+            release.wait(5)
+    ts = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(3)]
+    for t in ts:
+        t.start()
+    time.sleep(0.2)
+    assert len(inside) == 1 and lim.active == 1
+    lim.set_limit(3)  # raising the limit lets queued jobs start right away
+    time.sleep(0.2)
+    assert len(inside) == 3 and lim.active == 3
+    release.set()
+    for t in ts:
+        t.join(2)
+    assert lim.active == 0
+
+
+# ---------- Docker support ----------
+def test_healthz(client):
+    r = client.get("/healthz")
+    assert r.status_code == 200 and r.get_json() == {"status": "ok"}
+
+
+def test_data_dir_env(tmp_path):
+    """DATA_DIR moves reel.db and downloads/ (used by Docker volume /data)."""
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = "import app; print(app.DB_PATH); print(app.DOWNLOAD_DIR)"
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True,
+                         env={**os.environ, "DATA_DIR": str(tmp_path)}, check=True).stdout.split("\n")
+    assert out[0] == str(tmp_path / "reel.db") and out[1] == str(tmp_path / "downloads")
+    assert (tmp_path / "reel.db").exists() and (tmp_path / "downloads").is_dir()
+
+
 def test_index_empty(client):
     r = client.get("/")
     assert r.status_code == 200
@@ -370,7 +498,7 @@ def test_bulk_concurrency_limit_real_threads(client, monkeypatch):
     import time
     monkeypatch.setattr(appmod, "start_job", lambda i, u: threading.Thread(target=appmod.run_job, args=(i, u),
                                                                           daemon=True).start())
-    monkeypatch.setattr(appmod, "JOB_SLOTS", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(appmod, "JOB_SLOTS", appmod.JobLimiter(2))
     release = threading.Event()
     active, peak, lock = [0], [0], threading.Lock()
     inner = multi_fake_download(appmod.DOWNLOAD_DIR)

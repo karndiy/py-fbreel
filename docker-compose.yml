@@ -1,0 +1,19 @@
+services:
+  reel:
+    build: .
+    image: py-fbreel:latest
+    container_name: py-fbreel
+    ports:
+      - "5000:5000"
+    environment:
+      # Change this to a long random string
+      SECRET_KEY: ${SECRET_KEY:-change-me}
+      # Downloads running at the same time
+      MAX_PARALLEL: ${MAX_PARALLEL:-2}
+    volumes:
+      # reel.db + downloaded videos/thumbnails survive container rebuilds
+      - reel-data:/data
+    restart: unless-stopped
+
+volumes:
+  reel-data:
