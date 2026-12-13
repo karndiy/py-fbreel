@@ -5,6 +5,8 @@ Flask + SQLite + yt-dlp. Paste Facebook reel URLs, the server downloads the MP4s
 ## Features
 
 - Single or **bulk download** (paste up to 50 URLs; 2 run in parallel, the rest queue — set `MAX_PARALLEL` to change)
+- **Upload list**: drop a `list_for_download.json` (up to 500 URLs) on the Download page — see below
+- **Cancel** running/queued downloads (partial files are cleaned up)
 - **Live progress bar** (percent, size, speed, time left)
 - **Videos library** with thumbnails, search (title / URL / ID), date filter and sort
 - **Player** with prev/next, playlist, speed, loop, auto-play next, keyboard shortcuts (Space, ←/→, F)
@@ -24,6 +26,24 @@ python app.py
 ```
 
 3. Open http://127.0.0.1:5000 and paste e.g. `https://www.facebook.com/reel/1703420091390637`.
+
+## Upload a list (`list_for_download.json`)
+
+On the Download page, drop a JSON file on **Upload list** (or click to choose). You get a preview of the URLs,
+then click **Start**. Any of these shapes works (max 500 URLs, 2 MB):
+
+```json
+{"urls": ["https://www.facebook.com/reel/1703420091390637", "https://fb.watch/abc/"]}
+```
+```json
+["https://www.facebook.com/reel/1703420091390637", "https://fb.watch/abc/"]
+```
+```json
+[{"url": "https://www.facebook.com/reel/1703420091390637", "note": "extra fields are ignored"}]
+```
+
+Duplicates are removed, non-Facebook URLs are skipped and reported. A sample is in
+[`list_for_download.json`](list_for_download.json) and downloadable from the page.
 
 ## Run with Docker
 

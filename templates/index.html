@@ -19,6 +19,20 @@
     button.cancel { background: var(--err-bg); color: var(--err); padding: 6px 10px; font-weight: 500; }
     button.cancel:hover { filter: brightness(.95); }
     td.cancelled { color: var(--muted); }
+    #up-form { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--border); }
+    .drop { display: flex; gap: 12px; align-items: center; padding: 14px 16px; border: 2px dashed var(--input-border);
+            border-radius: 10px; cursor: pointer; transition: background .15s, border-color .15s; }
+    .drop:hover, .drop.over { border-color: var(--accent); background: var(--soft); }
+    .drop-icon { font-size: 1.6rem; }
+    .drop small { display: block; color: var(--muted); margin-top: 2px; }
+    .drop code { font-size: .85em; }
+    .preview { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .preview-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .preview-actions { display: flex; gap: 6px; }
+    .preview ul { margin: 8px 0 0; padding-left: 18px; max-height: 180px; overflow: auto; font-size: .82rem; }
+    .preview li { word-break: break-all; }
+    .preview li.bad { color: var(--err); }
+    .preview .err { color: var(--err); }
 {% endblock %}
 
 {% block content %}
@@ -35,6 +49,25 @@
         (<a href="{{ url_for('settings') }}">change</a>)</span>
       <span class="cnt" id="url-count"></span>
     </div>
+
+    <form id="up-form" method="post" action="{{ url_for('upload_list') }}" enctype="multipart/form-data">
+      <label class="drop" id="drop">
+        <input type="file" name="file" id="up-file" accept=".json,application/json" hidden>
+        <span class="drop-icon">📄</span>
+        <span><strong>Upload list</strong> — drop <code>list_for_download.json</code> here or click to choose
+          <small>Up to {{ max_list }} URLs · <a href="{{ url_for('list_template') }}" onclick="event.stopPropagation()">download sample</a></small></span>
+      </label>
+      <div class="preview" id="up-preview" hidden>
+        <div class="preview-head">
+          <span id="up-summary"></span>
+          <span class="preview-actions">
+            <button type="button" class="del" id="up-clear">Clear</button>
+            <button type="submit" id="up-btn">Start</button>
+          </span>
+        </div>
+        <ul id="up-list"></ul>
+      </div>
+    </form>
   </div>
 
   {% set active_count = rows | selectattr('status', 'equalto', 'downloading') | list | length %}
@@ -156,6 +189,75 @@
       });
       form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = 'Starting...'; });
       update();
+    })();
+
+    // ---- Upload list (JSON) ----
+    (() => {
+      const FB = /^https?:\/\/(www\.|m\.|web\.)?(facebook\.com|fb\.watch)\//i;
+      const MAX = {{ max_list }};
+      const form = document.getElementById('up-form'), input = document.getElementById('up-file');
+      const drop = document.getElementById('drop'), preview = document.getElementById('up-preview');
+      const summary = document.getElementById('up-summary'), list = document.getElementById('up-list');
+      const btn = document.getElementById('up-btn');
+
+      // Same rules as the server (urls_from_json) — preview only; the server re-checks everything.
+      const extract = data => {
+        if (data && !Array.isArray(data) && typeof data === 'object') {
+          const key = ['urls', 'list', 'videos', 'items'].find(k => Array.isArray(data[k]));
+          if (!key) throw new Error('expected a list of URLs or an object with a "urls" list');
+          data = data[key];
+        }
+        if (!Array.isArray(data)) throw new Error('expected a list of URLs or an object with a "urls" list');
+        const urls = [];
+        for (let it of data) {
+          if (it && typeof it === 'object') it = ['url', 'link', 'href'].map(k => it[k]).find(v => typeof v === 'string');
+          if (typeof it === 'string' && it.trim() && !urls.includes(it.trim())) urls.push(it.trim());
+        }
+        return urls;
+      };
+
+      const reset = () => { input.value = ''; preview.hidden = true; list.innerHTML = ''; };
+      const show = file => {
+        if (!file) return reset();
+        const reader = new FileReader();
+        reader.onload = () => {
+          preview.hidden = false; list.innerHTML = '';
+          try {
+            const urls = extract(JSON.parse(reader.result.replace(/^﻿/, '')));
+            const good = urls.filter(u => FB.test(u)).length, bad = urls.length - good;
+            summary.innerHTML = '';
+            summary.append(`${file.name}: ${good} Facebook URL${good !== 1 ? 's' : ''}` + (bad ? ` · ${bad} invalid (skipped)` : ''));
+            if (urls.length > MAX) summary.innerHTML += ` <span class="err">— too many (max ${MAX})</span>`;
+            urls.slice(0, 200).forEach(u => {
+              const li = document.createElement('li');
+              li.textContent = u; if (!FB.test(u)) li.className = 'bad';
+              list.append(li);
+            });
+            if (urls.length > 200) { const li = document.createElement('li'); li.textContent = `… and ${urls.length - 200} more`; list.append(li); }
+            btn.disabled = good === 0 || urls.length > MAX;
+            btn.textContent = good ? `Start ${good} download${good !== 1 ? 's' : ''}` : 'Start';
+          } catch (e) {
+            summary.innerHTML = '';
+            const s = document.createElement('span'); s.className = 'err';
+            s.textContent = `${file.name}: ${e instanceof SyntaxError ? 'not valid JSON' : e.message}`;
+            summary.append(s);
+            btn.disabled = true; btn.textContent = 'Start';
+          }
+        };
+        reader.readAsText(file);
+      };
+
+      input.addEventListener('change', () => show(input.files[0]));
+      document.getElementById('up-clear').addEventListener('click', reset);
+      ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+      ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+      drop.addEventListener('drop', e => {
+        const file = e.dataTransfer.files[0];
+        if (!file) return;
+        const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files;  // so the form submits it
+        show(file);
+      });
+      form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = 'Uploading...'; });
     })();
   </script>
 {% endblock %}

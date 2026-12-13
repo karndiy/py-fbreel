@@ -544,6 +544,120 @@ def test_clear_failed_includes_cancelled(client):
     assert rows() == []
 
 
+# ---------- Upload list (JSON) ----------
+import io  # noqa: E402
+import json  # noqa: E402
+
+
+def upload(client, content, filename="list_for_download.json"):
+    if not isinstance(content, (bytes, str)):
+        content = json.dumps(content)
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    return client.post("/upload-list", data={"file": (io.BytesIO(content), filename)},
+                       content_type="multipart/form-data", follow_redirects=True)
+
+
+@pytest.mark.parametrize("payload", [
+    ["https://www.facebook.com/reel/1", "https://www.facebook.com/reel/2"],
+    {"urls": ["https://www.facebook.com/reel/1", "https://www.facebook.com/reel/2"]},
+    {"videos": [{"url": "https://www.facebook.com/reel/1"}, {"link": "https://www.facebook.com/reel/2"}]},
+    [{"url": "https://www.facebook.com/reel/1", "note": "x"}, {"href": "https://www.facebook.com/reel/2"}],
+])
+def test_upload_list_formats(client, monkeypatch, payload):
+    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
+    html = upload(client, payload).data.decode()
+    assert "Loaded 2 URLs from list_for_download.json." in html
+    assert "Started 2 downloads." in html
+    assert [r["url"] for r in rows()] == ["https://www.facebook.com/reel/1", "https://www.facebook.com/reel/2"]
+    assert all(r["status"] == "success" for r in rows())
+
+
+def test_upload_list_mixed(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
+    payload = {"urls": ["https://www.facebook.com/reel/1", " https://www.facebook.com/reel/1 ", "https://youtube.com/x",
+                        42, None, "", {"title": "no url"}, "https://fb.watch/9/"]}
+    html = upload(client, payload).data.decode()
+    assert "Loaded 3 URLs from list_for_download.json (4 unreadable entries ignored)." in html
+    assert "Started 2 downloads." in html and "Skipped 1 invalid URL: https://youtube.com/x" in html
+    assert len(rows()) == 2
+
+
+def test_upload_single_url_list_uses_bulk_messages(client):
+    html = upload(client, ["https://youtube.com/x"]).data.decode()
+    assert "Skipped 1 invalid URL" in html and rows() == []
+
+
+def test_upload_list_bom_and_large_ok(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
+    urls = [f"https://www.facebook.com/reel/{i}" for i in range(120)]  # > paste limit of 50 is fine for files
+    html = upload(client, b"\xef\xbb\xbf" + json.dumps(urls).encode()).data.decode()
+    assert "Loaded 120 URLs" in html and len(rows()) == 120
+
+
+@pytest.mark.parametrize("content,filename,message", [
+    (b"", "list.json", "Invalid JSON"),
+    (b"{not json", "list.json", "Invalid JSON in list.json"),
+    (b'{"foo": 1}', "list.json", "Unsupported list format"),
+    (b'"just a string"', "list.json", "Unsupported list format"),
+    (b"[]", "list.json", "No URLs found in list.json"),
+    (b'{"urls": []}', "list.json", "No URLs found"),
+    (b"\xff\xfe\x00bad", "list.json", "not UTF-8"),
+    (b'["https://www.facebook.com/reel/1"]', "list.txt", "is not a .json file"),
+])
+def test_upload_list_errors(client, content, filename, message):
+    html = upload(client, content, filename).data.decode()
+    assert message in html and rows() == []
+
+
+def test_upload_list_no_file(client):
+    r = client.post("/upload-list", data={}, content_type="multipart/form-data", follow_redirects=True)
+    assert b"Choose a .json file" in r.data
+
+
+def test_upload_list_too_many(client):
+    urls = [f"https://www.facebook.com/reel/{i}" for i in range(appmod.MAX_LIST + 1)]
+    html = upload(client, urls).data.decode()
+    assert f"Too many URLs in the list ({appmod.MAX_LIST + 1})" in html and rows() == []
+
+
+def test_upload_list_file_too_large(client):
+    big = b"[" + b'"https://www.facebook.com/reel/1",' * 70000 + b'"x"]'  # > 2 MB
+    assert b"File too large (max 2 MB)" in upload(client, big).data
+
+
+def test_upload_list_skips_running(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
+    insert_downloading("https://www.facebook.com/reel/1")
+    html = upload(client, ["https://www.facebook.com/reel/1", "https://www.facebook.com/reel/2"]).data.decode()
+    assert "Started 1 download." in html and "Skipped 1 already downloading" in html
+
+
+def test_upload_filename_escaped(client):
+    html = upload(client, b"{bad", "<script>alert(1)</script>.json").data.decode()
+    assert "<script>alert(1)</script>" not in html
+
+
+def test_list_template_download(client):
+    r = client.get("/list-template.json")
+    assert r.status_code == 200 and "list_for_download.json" in r.headers["Content-Disposition"]
+    urls, bad = appmod.urls_from_json(json.loads(r.data))
+    assert bad == 0 and urls[0].startswith("https://www.facebook.com/reel/")
+
+
+def test_repo_sample_file_is_valid():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "list_for_download.json")
+    with open(path, encoding="utf-8") as f:
+        urls, bad = appmod.urls_from_json(json.load(f))
+    assert urls and bad == 0 and all(appmod.FB_URL_RE.match(u) for u in urls)
+
+
+def test_index_has_upload_form(client):
+    html = client.get("/").data.decode()
+    assert 'action="/upload-list"' in html and 'enctype="multipart/form-data"' in html
+    assert 'href="/list-template.json"' in html
+
+
 # ---------- Docker support ----------
 def test_healthz(client):
     r = client.get("/healthz")

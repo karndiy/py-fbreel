@@ -1,4 +1,5 @@
 """Facebook Reel Downloader - MVP (Flask + SQLite + yt-dlp) with live progress."""
+import json
 import os
 import re
 import shutil
@@ -20,12 +21,14 @@ FB_URL_RE = re.compile(r"^https?://(www\.|m\.|web\.)?(facebook\.com|fb\.watch)/"
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-me")
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024  # uploads (list files) up to 2 MB
 
 # In-memory live progress of running jobs: {item_id: {...}}
 PROGRESS: dict[int, dict] = {}
 PROGRESS_LOCK = threading.Lock()
 
-MAX_BATCH = 50  # max URLs per submit
+MAX_BATCH = 50   # max URLs per paste
+MAX_LIST = 500   # max URLs per uploaded list file
 
 
 class JobLimiter:
@@ -384,7 +387,7 @@ def filter_videos(items, f: dict):
 @app.context_processor
 def inject_counts():
     count = get_db().execute("SELECT COUNT(*) FROM downloads WHERE status = 'success'").fetchone()[0]
-    return {"video_count": count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH}
+    return {"video_count": count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH, "max_list": MAX_LIST}
 
 
 # ---------- Routes ----------
@@ -443,17 +446,40 @@ def parse_urls(text: str) -> list[str]:
     return out
 
 
-@app.post("/download")
-def download():
-    # "urls" = textarea (one or many); "url" kept for single-URL clients
-    urls = parse_urls(request.form.get("urls") or request.form.get("url") or "")
-    if not urls:
-        flash("Please enter at least one Facebook URL.", "error")
-        return redirect(url_for("index"))
-    if len(urls) > MAX_BATCH:
-        flash(f"Too many URLs ({len(urls)}). Max {MAX_BATCH} per batch.", "error")
-        return redirect(url_for("index"))
+def urls_from_json(data) -> tuple[list[str], int]:
+    """Extract URLs from an uploaded list. Returns (unique urls in order, number of unreadable entries).
 
+    Accepted shapes:
+      ["https://...", ...]
+      {"urls": [...]}                      (also "list", "videos", "items")
+      [{"url": "https://..."}, ...]        (also "link", "href")
+    """
+    if isinstance(data, dict):
+        for key in ("urls", "list", "videos", "items"):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
+        else:
+            raise ValueError('expected a list of URLs or an object with a "urls" list')
+    if not isinstance(data, list):
+        raise ValueError('expected a list of URLs or an object with a "urls" list')
+
+    seen, out, bad = set(), [], 0
+    for item in data:
+        if isinstance(item, dict):
+            item = next((item[k] for k in ("url", "link", "href") if isinstance(item.get(k), str)), None)
+        if not isinstance(item, str) or not item.strip():
+            bad += 1
+            continue
+        u = item.strip()
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out, bad
+
+
+def enqueue_urls(urls: list[str], single_messages: bool = True):
+    """Validate URLs, start jobs, flash a summary. Used by the paste box and the list upload."""
     db = get_db()
     invalid = [u for u in urls if not FB_URL_RE.match(u)]
     valid = [u for u in urls if FB_URL_RE.match(u)]
@@ -471,9 +497,9 @@ def download():
     for item_id, u in jobs:
         start_job(item_id, u)
 
-    if len(urls) == 1 and invalid:
+    if single_messages and len(urls) == 1 and invalid:
         flash("Please enter a valid Facebook URL (facebook.com / fb.watch).", "error")
-    elif len(urls) == 1 and busy:
+    elif single_messages and len(urls) == 1 and busy:
         flash("This URL is already downloading.", "error")
     else:
         if jobs:
@@ -481,10 +507,73 @@ def download():
             flash(f"Started {len(jobs)} download{'s' if len(jobs) != 1 else ''}"
                   + (f" ({limit} at a time, rest queued)." if len(jobs) > limit else "."), "success")
         if busy:
-            flash(f"Skipped {len(busy)} already downloading: " + ", ".join(busy[:5]), "error")
+            flash(f"Skipped {len(busy)} already downloading: " + ", ".join(busy[:5])
+                  + (" ..." if len(busy) > 5 else ""), "error")
         if invalid:
             flash(f"Skipped {len(invalid)} invalid URL{'s' if len(invalid) != 1 else ''}: "
-                  + ", ".join(invalid[:5]) + (" ..." if len(invalid) > 5 else ""), "error")
+                  + ", ".join(u[:80] for u in invalid[:5]) + (" ..." if len(invalid) > 5 else ""), "error")
+
+
+@app.post("/download")
+def download():
+    # "urls" = textarea (one or many); "url" kept for single-URL clients
+    urls = parse_urls(request.form.get("urls") or request.form.get("url") or "")
+    if not urls:
+        flash("Please enter at least one Facebook URL.", "error")
+    elif len(urls) > MAX_BATCH:
+        flash(f"Too many URLs ({len(urls)}). Max {MAX_BATCH} per batch.", "error")
+    else:
+        enqueue_urls(urls)
+    return redirect(url_for("index"))
+
+
+@app.post("/upload-list")
+def upload_list():
+    """Download every URL in an uploaded JSON list (e.g. list_for_download.json)."""
+    f = request.files.get("file")
+    if not f or not f.filename:
+        flash("Choose a .json file to upload.", "error")
+        return redirect(url_for("index"))
+    if not f.filename.lower().endswith(".json"):
+        flash(f"“{f.filename[:60]}” is not a .json file.", "error")
+        return redirect(url_for("index"))
+    try:
+        data = json.loads(f.read().decode("utf-8-sig"))  # -sig: tolerate Windows Notepad BOM
+        urls, bad = urls_from_json(data)
+    except UnicodeDecodeError:
+        flash("The file is not UTF-8 text.", "error")
+        return redirect(url_for("index"))
+    except json.JSONDecodeError as exc:
+        flash(f"Invalid JSON in {f.filename[:60]}: {exc.msg} (line {exc.lineno}, column {exc.colno}).", "error")
+        return redirect(url_for("index"))
+    except ValueError as exc:
+        flash(f"Unsupported list format: {exc}.", "error")
+        return redirect(url_for("index"))
+
+    if not urls:
+        flash(f"No URLs found in {f.filename[:60]}.", "error")
+        return redirect(url_for("index"))
+    if len(urls) > MAX_LIST:
+        flash(f"Too many URLs in the list ({len(urls)}). Max {MAX_LIST} per file.", "error")
+        return redirect(url_for("index"))
+    flash(f"Loaded {len(urls)} URL{'s' if len(urls) != 1 else ''} from {f.filename[:60]}"
+          + (f" ({bad} unreadable entr{'y' if bad == 1 else 'ies'} ignored)." if bad else "."), "success")
+    enqueue_urls(urls, single_messages=False)
+    return redirect(url_for("index"))
+
+
+@app.get("/list-template.json")
+def list_template():
+    """Sample list_for_download.json users can fill in."""
+    sample = {"urls": ["https://www.facebook.com/reel/1703420091390637", "https://fb.watch/xxxxxxxx/"]}
+    resp = app.response_class(json.dumps(sample, indent=2) + "\n", mimetype="application/json")
+    resp.headers["Content-Disposition"] = "attachment; filename=list_for_download.json"
+    return resp
+
+
+@app.errorhandler(413)
+def too_large(_exc):
+    flash(f"File too large (max {app.config['MAX_CONTENT_LENGTH'] // 1024 // 1024} MB).", "error")
     return redirect(url_for("index"))
 
 
