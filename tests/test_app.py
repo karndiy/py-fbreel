@@ -921,3 +921,75 @@ def test_clean_title(raw, expected):
 def test_filesize_filter():
     f = appmod.filesize_filter
     assert f(None) == "-" and f(500) == "500.0 B" and f(2048) == "2.0 KB" and f(496655367) == "473.6 MB"
+
+
+# ---------- Retry ----------
+def failing_download(url, progress_hook=None):
+    raise RuntimeError("boom")
+
+
+def test_retry_failed_reuses_row(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", failing_download)
+    client.post("/download", data={"url": URL})
+    assert rows()[0]["status"] == "failed"
+    html = client.get("/").data.decode()
+    assert 'action="/retry/1"' in html
+
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    r = client.post("/retry/1", follow_redirects=True)
+    assert b"Retrying 1 download." in r.data
+    assert len(rows()) == 1  # same row, no duplicate history entry
+    assert rows()[0]["status"] == "success" and rows()[0]["error"] is None
+
+
+def test_retry_cancelled(client, monkeypatch):
+    insert_downloading()
+    client.post("/cancel/1")
+    appmod.CANCELLED.clear()  # no worker thread here; simulate it having finished
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/retry/1")
+    assert rows()[0]["status"] == "success"
+
+
+def test_retry_not_allowed_for_success_running_or_missing(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})          # 1: success
+    insert_downloading("https://www.facebook.com/reel/2")  # 2: downloading
+    for i in (1, 2, 999):
+        assert b"Nothing to retry" in client.post(f"/retry/{i}", follow_redirects=True).data
+    assert 'action="/retry/1"' not in client.get("/").data.decode()
+
+
+def test_retry_skips_url_already_downloading(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", failing_download)
+    client.post("/download", data={"url": URL})
+    insert_downloading()  # same URL running again in another row
+    r = client.post("/retry/1", follow_redirects=True)
+    assert b"already downloading" in r.data and rows()[0]["status"] == "failed"
+
+
+def test_retry_waits_for_cancelled_worker(client):
+    insert_downloading()
+    client.post("/cancel/1")  # CANCELLED still holds 1: the old worker is still cleaning up
+    r = client.post("/retry/1", follow_redirects=True)
+    assert b"still stopping" in r.data and rows()[0]["status"] == "cancelled"
+
+
+def test_retry_all_failed(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", failing_download)
+    for u in ("https://www.facebook.com/reel/1", "https://www.facebook.com/reel/2", "https://www.facebook.com/reel/1"):
+        client.post("/download", data={"url": u})
+    html = client.get("/").data.decode()
+    assert 'action="/retry-failed"' in html and "Retry all failed (3)" in html
+
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    r = client.post("/retry-failed", follow_redirects=True)
+    # duplicate URL retried only once (the newest row)
+    assert b"Retrying 2 downloads." in r.data
+    assert [x["status"] for x in rows()] == ["failed", "success", "success"]
+
+
+def test_retry_all_none(client):
+    r = client.post("/retry-failed", follow_redirects=True)
+    assert b"Nothing to retry" in r.data
+    assert 'action="/retry-failed"' not in client.get("/").data.decode()

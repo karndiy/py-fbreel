@@ -16,6 +16,9 @@
     .bar.indeterminate > div { width: 30%; animation: slide 1.2s infinite linear; }
     @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
     .pinfo { font-size: .8rem; color: var(--sub); margin-top: 4px; }
+    button.retry { background: var(--soft); color: var(--accent); padding: 6px 10px; font-weight: 500; }
+    button.retry:hover { filter: brightness(.95); }
+    .hist-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     button.cancel { background: var(--err-bg); color: var(--err); padding: 6px 10px; font-weight: 500; }
     button.cancel:hover { filter: brightness(.95); }
     td.cancelled { color: var(--muted); }
@@ -73,12 +76,19 @@
   {% set active_count = rows | selectattr('status', 'equalto', 'downloading') | list | length %}
   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px">
     <h2>History</h2>
+    <div class="hist-actions">
+    {% if failed_count %}
+      <form method="post" action="{{ url_for('retry_failed') }}">
+        <button class="retry" type="submit" title="Download every failed or cancelled reel again">↻ Retry all failed ({{ failed_count }})</button>
+      </form>
+    {% endif %}
     {% if active_count > 1 %}
       <form method="post" action="{{ url_for('cancel_all') }}"
             onsubmit="return confirm('Cancel all {{ active_count }} active downloads?')">
         <button class="cancel" type="submit">✕ Cancel all ({{ active_count }})</button>
       </form>
     {% endif %}
+    </div>
   </div>
   {% if rows %}
   <div class="card" style="padding:4px 8px; overflow-x:auto">
@@ -110,6 +120,11 @@
               <button class="cancel" type="submit" title="Stop this download">✕ Cancel</button>
             </form>
           {% else %}
+            {% if r.status in ('failed', 'cancelled') %}
+              <form method="post" action="{{ url_for('retry', item_id=r.id) }}" style="display:inline">
+                <button class="retry" type="submit" title="Download this reel again">↻ Retry</button>
+              </form>
+            {% endif %}
             <form method="post" action="{{ url_for('delete', item_id=r.id) }}" style="display:inline">
               <button class="del" type="submit">Delete</button>
             </form>

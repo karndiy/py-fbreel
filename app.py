@@ -393,8 +393,10 @@ def inject_counts():
 # ---------- Routes ----------
 @app.route("/")
 def index():
-    rows = get_db().execute("SELECT * FROM downloads ORDER BY id DESC LIMIT 100").fetchall()
-    return render_template("index.html", rows=rows, active="download")
+    db = get_db()
+    rows = db.execute("SELECT * FROM downloads ORDER BY id DESC LIMIT 100").fetchall()
+    failed_count = db.execute("SELECT COUNT(*) FROM downloads WHERE status IN ('failed', 'cancelled')").fetchone()[0]
+    return render_template("index.html", rows=rows, failed_count=failed_count, active="download")
 
 
 @app.get("/videos")
@@ -668,6 +670,60 @@ def cancel_all():
     ids = [r["id"] for r in get_db().execute("SELECT id FROM downloads WHERE status = 'downloading'")]
     n = cancel_jobs(ids)
     flash(f"Cancelled {n} download{'s' if n != 1 else ''}." if n else "No active downloads.", "success" if n else "error")
+    return redirect(url_for("index"))
+
+
+# ---------- Retry ----------
+def retry_jobs(ids: list[int]) -> tuple[int, int, int]:
+    """Restart failed/cancelled rows in place. Returns (started, busy, stopping).
+
+    busy = same URL is already downloading in another row; stopping = the cancelled worker
+    of that row hasn't finished cleaning up yet. Only the newest row per URL is retried.
+    """
+    if not ids:
+        return 0, 0, 0
+    db = get_db()
+    marks = ",".join("?" * len(ids))
+    candidates = db.execute(f"SELECT id, url FROM downloads WHERE status IN ('failed', 'cancelled')"
+                            f" AND id IN ({marks}) ORDER BY id DESC", ids).fetchall()
+    running = {r["url"] for r in db.execute("SELECT url FROM downloads WHERE status = 'downloading'")}
+    jobs, busy, stopping = [], 0, 0
+    for r in candidates:
+        if r["url"] in running:
+            busy += 1
+        elif r["id"] in CANCELLED or r["id"] in PROGRESS:
+            stopping += 1
+        else:
+            running.add(r["url"])  # also dedupes repeated failed rows of the same URL
+            db.execute("UPDATE downloads SET status = 'downloading', error = NULL WHERE id = ?", (r["id"],))
+            jobs.append((r["id"], r["url"]))
+    db.commit()
+    for item_id, url in jobs:
+        start_job(item_id, url)
+    return len(jobs), busy, stopping
+
+
+def flash_retry(started: int, busy: int, stopping: int):
+    if started:
+        flash(f"Retrying {started} download{'s' if started != 1 else ''}.", "success")
+    if busy:
+        flash(f"Skipped {busy}: that URL is already downloading.", "error")
+    if stopping:
+        flash(f"Skipped {stopping}: the cancelled download is still stopping, try again in a moment.", "error")
+    if not (started or busy or stopping):
+        flash("Nothing to retry: only failed or cancelled downloads can be retried.", "error")
+
+
+@app.post("/retry/<int:item_id>")
+def retry(item_id):
+    flash_retry(*retry_jobs([item_id]))
+    return redirect(url_for("index"))
+
+
+@app.post("/retry-failed")
+def retry_failed():
+    ids = [r["id"] for r in get_db().execute("SELECT id FROM downloads WHERE status IN ('failed', 'cancelled')")]
+    flash_retry(*retry_jobs(ids))
     return redirect(url_for("index"))
 
 
