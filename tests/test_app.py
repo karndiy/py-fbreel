@@ -1085,3 +1085,82 @@ def test_counts_cover_all_rows_not_just_page(client, monkeypatch):
     seed_history(n_running=2, n_failed=2, n_cancelled=1)
     html = client.get("/?status=success").data.decode()
     assert "Retry all failed (3)" in html and "Cancel all (2)" in html
+
+
+# ---------- JSON API (used by the MCP server) ----------
+def test_api_list_downloads(client, monkeypatch):
+    monkeypatch.setattr(appmod, "HISTORY_PAGE", 3)
+    seed_history()
+    d = client.get("/api/downloads").get_json()
+    assert d["total"] == 7 and d["page"] == 1 and d["pages"] == 3 and [x["id"] for x in d["items"]] == [7, 6, 5]
+    d = client.get("/api/downloads?status=failed&q=clip&page=2").get_json()
+    assert d["total"] == 3 and d["page"] == 1 and [x["id"] for x in d["items"]] == [7, 5, 4]  # page clamped
+    item = client.get("/api/downloads?status=success").get_json()["items"][0]
+    assert set(item) >= {"id", "url", "title", "status", "error", "filesize", "created_at", "video_id",
+                         "file_path", "play_url", "file_url"}
+
+
+def test_api_get_download(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    d = client.get("/api/downloads/1").get_json()
+    assert d["status"] == "success" and d["title"] == "Test reel" and d["filesize"] == 2048
+    assert d["file_path"] == os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4")
+    assert d["play_url"].endswith("/play/1") and d["file_url"].endswith("/file/1")
+    r = client.get("/api/downloads/999")
+    assert r.status_code == 404 and "error" in r.get_json()
+
+
+def test_api_get_download_includes_progress(client):
+    insert_downloading()
+    appmod.set_progress(1, phase="downloading", percent=42.0)
+    d = client.get("/api/downloads/1").get_json()
+    assert d["status"] == "downloading" and d["progress"]["percent"] == 42.0
+    assert d["file_path"] is None and d["play_url"] is None
+
+
+def test_api_start_downloads(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    insert_downloading("https://www.facebook.com/reel/9")
+    r = client.post("/api/downloads", json={"urls": [URL, "https://www.facebook.com/reel/9", "nope", URL]})
+    d = r.get_json()
+    assert r.status_code == 200
+    assert [j["url"] for j in d["started"]] == [URL] and d["busy"] == ["https://www.facebook.com/reel/9"]
+    assert d["invalid"] == ["nope"]
+    assert rows()[-1]["status"] == "success"
+
+
+@pytest.mark.parametrize("body,status", [
+    ({"urls": []}, 400), ({"urls": "x"}, 400), ({}, 400), ({"urls": [1, 2]}, 400),
+    ({"urls": [f"https://www.facebook.com/reel/{i}" for i in range(501)]}, 400),
+])
+def test_api_start_downloads_bad_input(client, body, status):
+    r = client.post("/api/downloads", json=body)
+    assert r.status_code == status and "error" in r.get_json()
+
+
+def test_api_requires_json_body(client):
+    # Plain HTML form posts are refused, so other websites can't trigger downloads via the browser
+    r = client.post("/api/downloads", data={"urls": URL})
+    assert r.status_code == 415 and rows() == []
+
+
+def test_api_retry_and_cancel(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", failing_download)
+    client.post("/download", data={"url": URL})
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    d = client.post("/api/downloads/1/retry", json={}).get_json()
+    assert d == {"started": 1, "busy": 0, "stopping": 0} and rows()[0]["status"] == "success"
+    assert client.post("/api/downloads/1/retry", json={}).get_json()["started"] == 0
+
+    insert_downloading("https://www.facebook.com/reel/5")
+    assert client.post("/api/downloads/2/cancel", json={}).get_json() == {"cancelled": True}
+    assert client.post("/api/downloads/2/cancel", json={}).get_json() == {"cancelled": False}
+    assert rows()[1]["status"] == "cancelled"
+
+
+def test_api_stats(client):
+    seed_history()
+    d = client.get("/api/stats").get_json()
+    assert d["counts"] == {"success": 3, "failed": 2, "downloading": 1, "cancelled": 1, "total": 7}
+    assert {"max_parallel", "quality", "used_bytes", "free_bytes", "download_dir", "ytdlp"} <= set(d)

@@ -544,8 +544,8 @@ def urls_from_json(data) -> tuple[list[str], int]:
     return out, bad
 
 
-def enqueue_urls(urls: list[str], single_messages: bool = True):
-    """Validate URLs, start jobs, flash a summary. Used by the paste box and the list upload."""
+def queue_urls(urls: list[str]) -> tuple[list[tuple[int, str]], list[str], list[str]]:
+    """Validate URLs and start jobs. Returns (jobs [(id, url)], busy urls, invalid urls)."""
     db = get_db()
     invalid = [u for u in urls if not FB_URL_RE.match(u)]
     valid = [u for u in urls if FB_URL_RE.match(u)]
@@ -562,7 +562,12 @@ def enqueue_urls(urls: list[str], single_messages: bool = True):
     db.commit()
     for item_id, u in jobs:
         start_job(item_id, u)
+    return jobs, busy, invalid
 
+
+def enqueue_urls(urls: list[str], single_messages: bool = True):
+    """Start jobs and flash a summary. Used by the paste box and the list upload."""
+    jobs, busy, invalid = queue_urls(urls)
     if single_messages and len(urls) == 1 and invalid:
         flash("Please enter a valid Facebook URL (facebook.com / fb.watch).", "error")
     elif single_messages and len(urls) == 1 and busy:
@@ -789,6 +794,89 @@ def retry_failed():
     ids = [r["id"] for r in get_db().execute("SELECT id FROM downloads WHERE status IN ('failed', 'cancelled')")]
     flash_retry(*retry_jobs(ids))
     return back_to_index()
+
+
+# ---------- JSON API (used by mcp_server.py) ----------
+def api_error(message: str, status: int):
+    return jsonify({"error": message}), status
+
+
+def api_item(row) -> dict:
+    d = {k: row[k] for k in row.keys()}
+    path = file_path_for(row)
+    d["file_path"] = path
+    d["play_url"] = url_for("play", item_id=row["id"], _external=True) if path else None
+    d["file_url"] = url_for("get_file", item_id=row["id"], _external=True) if path else None
+    if row["status"] == "downloading":
+        with PROGRESS_LOCK:
+            d["progress"] = dict(PROGRESS.get(row["id"], {}))
+    return d
+
+
+@app.before_request
+def api_json_only():
+    # POSTs to the API must be JSON: browsers can't send that cross-site without a CORS preflight,
+    # so other websites can't start or cancel downloads through the user's browser.
+    if request.path.startswith("/api/") and request.method == "POST" and not request.is_json:
+        return api_error("Send a JSON body (Content-Type: application/json).", 415)
+
+
+@app.get("/api/downloads")
+def api_downloads():
+    db = get_db()
+    f = history_filters(request.args)
+    where, params = history_where(f)
+    total = db.execute(f"SELECT COUNT(*) FROM downloads{where}", params).fetchone()[0]
+    pages = max(1, -(-total // HISTORY_PAGE))
+    page = min(f.get("page", 1), pages)
+    rows = db.execute(f"SELECT * FROM downloads{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                      (*params, HISTORY_PAGE, (page - 1) * HISTORY_PAGE)).fetchall()
+    return jsonify({"total": total, "page": page, "pages": pages, "per_page": HISTORY_PAGE,
+                    "items": [api_item(r) for r in rows]})
+
+
+@app.get("/api/downloads/<int:item_id>")
+def api_download(item_id):
+    row = get_db().execute("SELECT * FROM downloads WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        return api_error(f"No download with id {item_id}.", 404)
+    return jsonify(api_item(row))
+
+
+@app.post("/api/downloads")
+def api_start_downloads():
+    urls = (request.get_json(silent=True) or {}).get("urls")
+    if not isinstance(urls, list) or not urls or not all(isinstance(u, str) for u in urls):
+        return api_error('Expected {"urls": ["https://www.facebook.com/reel/...", ...]}.', 400)
+    urls = list(dict.fromkeys(u.strip() for u in urls if u.strip()))
+    if not urls or len(urls) > MAX_LIST:
+        return api_error(f"Send between 1 and {MAX_LIST} URLs.", 400)
+    jobs, busy, invalid = queue_urls(urls)
+    return jsonify({"started": [{"id": i, "url": u} for i, u in jobs], "busy": busy, "invalid": invalid,
+                    "max_parallel": JOB_SLOTS.limit})
+
+
+@app.post("/api/downloads/<int:item_id>/retry")
+def api_retry(item_id):
+    started, busy, stopping = retry_jobs([item_id])
+    return jsonify({"started": started, "busy": busy, "stopping": stopping})
+
+
+@app.post("/api/downloads/<int:item_id>/cancel")
+def api_cancel(item_id):
+    return jsonify({"cancelled": bool(cancel_jobs([item_id]))})
+
+
+@app.get("/api/stats")
+def api_stats():
+    counts = {k: 0 for k in ("success", "failed", "downloading", "cancelled")}
+    counts.update(get_db().execute("SELECT status, COUNT(*) FROM downloads GROUP BY status").fetchall())
+    counts["total"] = sum(counts.values())
+    used, files = dir_usage(DOWNLOAD_DIR)
+    return jsonify({"counts": counts, **get_settings(), "max_parallel": JOB_SLOTS.limit,
+                    "download_dir": DOWNLOAD_DIR, "used_bytes": used, "files": files,
+                    "free_bytes": shutil.disk_usage(DOWNLOAD_DIR).free,
+                    "ytdlp": yt_dlp.version.__version__, "ffmpeg": shutil.which("ffmpeg") is not None})
 
 
 @app.get("/healthz")

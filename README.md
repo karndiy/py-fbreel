@@ -71,6 +71,46 @@ so run `sudo chown -R 1000:1000 ./data` first.
 The app runs under gunicorn with **one worker** (+16 threads) on purpose: download progress and the job
 queue are kept in memory.
 
+## Use it from AI (MCP server)
+
+`mcp_server.py` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so AI assistants
+(Claude Code, Claude Desktop, ...) can search your downloads and start new ones. It talks to the running
+web app, so start `python app.py` (or Docker) first.
+
+Register it with Claude Code:
+
+```powershell
+claude mcp add reel -- C:\proj\reel\.venv\Scripts\python.exe C:\proj\reel\mcp_server.py
+```
+
+Or in Claude Desktop's `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "reel": {
+      "command": "C:\\proj\\reel\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\proj\\reel\\mcp_server.py"]
+    }
+  }
+}
+```
+
+Set the `REEL_URL` env var if the app isn't at `http://127.0.0.1:5000` (for example a Docker host).
+
+| Tool | What it does |
+|---|---|
+| `list_downloads(query, status, page)` | Search history (title / URL / ID), filter by status, 25 per page |
+| `get_download(download_id)` | One item: status, error, size, local `file_path`, live progress |
+| `get_stats()` | Totals per status, disk usage, settings |
+| `download_reels(urls)` | Start downloads (runs in background) |
+| `retry_download(download_id)` | Retry a failed / cancelled item |
+| `cancel_download(download_id)` | Stop a running / queued item |
+
+The same data is available as a JSON API: `GET /api/downloads`, `GET /api/downloads/<id>`, `GET /api/stats`,
+`POST /api/downloads` (`{"urls": [...]}`), `POST /api/downloads/<id>/retry`, `POST /api/downloads/<id>/cancel`.
+POSTs must be JSON, so other websites can't trigger them through your browser.
+
 ## Settings
 
 The **⚙️ Settings** page (sidebar) lets you change, without a restart:
@@ -97,7 +137,8 @@ python -m pytest -q tests
 ## Structure
 
 ```
-app.py              Flask routes + SQLite + yt-dlp
+app.py              Flask routes + SQLite + yt-dlp + JSON API
+mcp_server.py       MCP server for AI assistants (talks to the JSON API)
 templates/index.html  UI (form + history)
 downloads/          saved videos (created automatically)
 reel.db             SQLite database (created automatically)
