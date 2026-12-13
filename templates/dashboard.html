@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Reel Downloader{% endblock %}
+
+{% block styles %}
+    .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 12px; margin-bottom: 22px; }
+    .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+            text-decoration: none; color: var(--text); display: block; }
+    a.stat:hover { border-color: var(--accent); }
+    .stat-label { font-size: .8rem; color: var(--sub); }
+    .stat-value { font-size: 1.7rem; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .stat-note { font-size: .75rem; color: var(--muted); margin-top: 2px; }
+    .stat .icon { float: right; font-size: 1.1rem; opacity: .8; }
+    .cols { display: grid; grid-template-columns: 2fr 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 1000px) { .cols { grid-template-columns: 1fr; } }
+    .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+    .sec-head h2 { margin: 0 0 10px; }
+    .mini { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+    .mini a { display: block; border-radius: 8px; overflow: hidden; background: #000; aspect-ratio: 9 / 16; position: relative;
+              border: 1px solid var(--border); }
+    .mini a:hover { border-color: var(--accent); }
+    .mini img, .mini video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .mini .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 8px 6px; font-size: .75rem; color: #fff;
+                 background: linear-gradient(transparent, rgba(0,0,0,.8)); white-space: nowrap; overflow: hidden;
+                 text-overflow: ellipsis; }
+    .fails { list-style: none; margin: 0; padding: 0; }
+    .fails li { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 10px 0;
+                border-top: 1px solid var(--border); }
+    .fails li:first-child { border-top: 0; }
+    .fails .what { min-width: 0; }
+    .fails .what div { word-break: break-all; }
+    .quick { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; }
+{% endblock %}
+
+{% block content %}
+  <h1>📊 Dashboard</h1>
+
+  <div class="quick">
+    <a class="btn primary" href="{{ url_for('index') }}">⬇️ New download</a>
+    <a class="btn" href="{{ url_for('queue') }}">⏳ Open queue</a>
+    <a class="btn" href="{{ url_for('videos') }}">🎬 Browse videos</a>
+  </div>
+
+  {% set c = stats.counts %}
+  <div class="stats">
+    <a class="stat" href="{{ url_for('videos') }}">
+      <span class="icon" aria-hidden="true">🎬</span>
+      <div class="stat-label">Videos</div>
+      <div class="stat-value">{{ c.success }}</div>
+      <div class="stat-note">downloaded successfully</div>
+    </a>
+    <a class="stat" href="{{ url_for('queue') }}">
+      <span class="icon" aria-hidden="true">⏳</span>
+      <div class="stat-label">Active</div>
+      <div class="stat-value">{{ c.downloading }}</div>
+      <div class="stat-note">{{ stats.max_parallel }} at a time</div>
+    </a>
+    <a class="stat" href="{{ url_for('index', status='failed') }}">
+      <span class="icon" aria-hidden="true">⚠️</span>
+      <div class="stat-label">Failed / cancelled</div>
+      <div class="stat-value">{{ c.failed + c.cancelled }}</div>
+      <div class="stat-note">{{ c.failed }} failed · {{ c.cancelled }} cancelled</div>
+    </a>
+    <a class="stat" href="{{ url_for('index') }}">
+      <span class="icon" aria-hidden="true">🧾</span>
+      <div class="stat-label">Total downloads</div>
+      <div class="stat-value">{{ c.total }}</div>
+      <div class="stat-note">all history entries</div>
+    </a>
+    <a class="stat" href="{{ url_for('settings') }}">
+      <span class="icon" aria-hidden="true">💾</span>
+      <div class="stat-label">Disk used</div>
+      <div class="stat-value">{{ stats.used_bytes | filesize }}</div>
+      <div class="stat-note">{{ stats.files }} files · {{ stats.free_bytes | filesize }} free</div>
+    </a>
+    <a class="stat" href="{{ url_for('settings') }}">
+      <span class="icon" aria-hidden="true">⚙️</span>
+      <div class="stat-label">Quality</div>
+      <div class="stat-value" style="font-size:1.1rem; padding-top:8px">{{ qualities.get(stats.quality, stats.quality) }}</div>
+      <div class="stat-note">ffmpeg {{ '✓ found' if stats.ffmpeg else '✕ not found' }}</div>
+    </a>
+  </div>
+
+  {% if not c.total %}
+    <div class="card empty">No downloads yet. <a href="{{ url_for('index') }}">Download your first reel</a> or read the
+      <a href="{{ url_for('manual') }}">User Manual</a>.</div>
+  {% else %}
+  <div class="cols">
+    <div class="card">
+      <div class="sec-head"><h2>Recent videos</h2><a href="{{ url_for('videos') }}">All videos →</a></div>
+      {% if recent %}
+        <div class="mini">
+          {% for v in recent %}
+            <a href="{{ url_for('play', item_id=v.id) }}" title="{{ v.title or 'Facebook Reel' }}">
+              <img src="{{ url_for('thumb', item_id=v.id) }}" alt="" loading="lazy"
+                   data-video="{{ url_for('stream', item_id=v.id) }}#t=1" onerror="thumbFallback(this)">
+              <span class="cap">{{ v.title or 'Facebook Reel' }}</span>
+            </a>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="muted">No playable videos yet.</p>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <div class="sec-head"><h2>Recent problems</h2>
+        {% if failures %}<a href="{{ url_for('index', status='failed') }}">See all →</a>{% endif %}</div>
+      {% if failures %}
+        <ul class="fails">
+          {% for r in failures %}
+            <li>
+              <span class="what">
+                <div>{{ '⚠️ Failed' if r.status == 'failed' else '✕ Cancelled' }} · #{{ r.id }}</div>
+                <div class="muted">{{ r.url }}</div>
+                {% if r.error %}<div class="muted">{{ r.error[:140] }}</div>{% endif %}
+              </span>
+              <form method="post" action="{{ url_for('retry', item_id=r.id) }}">
+                <input type="hidden" name="next" value="dashboard">
+                <button class="retry" type="submit">↻ Retry</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">✓ No failed downloads.</p>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+{% endblock %}

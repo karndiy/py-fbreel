@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Queue · Reel Downloader{% endblock %}
+
+{% block styles %}
+    .head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .head h1 { margin: 0; }
+    .jobs { display: grid; gap: 10px; margin-bottom: 26px; }
+    .jobcard { display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: start; }
+    .jobcard .pos { width: 30px; height: 30px; border-radius: 50%; background: var(--soft); color: var(--soft-text);
+                    display: grid; place-items: center; font-size: .85rem; font-weight: 600; }
+    .jobcard .t { font-weight: 500; word-break: break-all; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    td .actions { display: flex; gap: 6px; white-space: nowrap; }
+    td.nowrap { white-space: nowrap; }
+{% endblock %}
+
+{% block content %}
+  <div class="head">
+    <h1>⏳ Queue</h1>
+    {% if jobs | length > 1 %}
+      <form method="post" action="{{ url_for('cancel_all') }}"
+            onsubmit="return confirm('Cancel all {{ jobs | length }} active downloads?')">
+        <input type="hidden" name="next" value="queue">
+        <button class="cancel" type="submit">✕ Cancel all ({{ jobs | length }})</button>
+      </form>
+    {% endif %}
+  </div>
+  <p class="muted" style="margin-top:-6px">{{ max_parallel }} download{{ 's' if max_parallel != 1 }} run at a time; the rest
+    wait their turn (<a href="{{ url_for('settings') }}">change</a>). This page updates live.</p>
+
+  {% if jobs %}
+    <div class="jobs">
+      {% for r in jobs %}
+        <div class="card jobcard job" data-id="{{ r.id }}">
+          <span class="pos" title="Position in queue">{{ loop.index }}</span>
+          <div>
+            <div class="t">{{ r.title or r.url }}</div>
+            <div class="muted">#{{ r.id }} · added {{ r.created_at }}</div>
+            <div class="bar indeterminate"><div></div></div>
+            <div class="pinfo">Starting...</div>
+          </div>
+          <form method="post" action="{{ url_for('cancel', item_id=r.id) }}">
+            <input type="hidden" name="next" value="queue">
+            <button class="cancel" type="submit" title="Stop this download">✕ Cancel</button>
+          </form>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="card empty" style="margin-bottom:26px">Nothing is downloading right now.
+      <a href="{{ url_for('index') }}">Start a download</a></div>
+  {% endif %}
+
+  {% if finished %}
+    <h2>Recently finished</h2>
+    <div class="card" style="padding:4px 8px; overflow-x:auto">
+      <table>
+        <tr><th>#</th><th>Title / URL</th><th>Result</th><th>Date</th><th></th></tr>
+        {% for r in finished %}
+          <tr>
+            <td>{{ r.id }}</td>
+            <td>{{ r.title or '-' }}<br><span class="muted">{{ r.url }}</span></td>
+            <td class="nowrap {{ {'success': 'ok', 'cancelled': 'muted'}.get(r.status, 'fail') }}">
+              {{ {'success': '✓ Success', 'failed': '⚠️ Failed', 'cancelled': '✕ Cancelled'}.get(r.status, r.status) }}</td>
+            <td class="nowrap">{{ r.created_at | replace('T', ' ') }}</td>
+            <td><div class="actions">
+              {% if r.status == 'success' %}
+                <a class="btn primary" href="{{ url_for('play', item_id=r.id) }}">▶ Play</a>
+              {% elif r.status in ('failed', 'cancelled') %}
+                <form method="post" action="{{ url_for('retry', item_id=r.id) }}">
+                  <input type="hidden" name="next" value="queue">
+                  <button class="retry" type="submit">↻ Retry</button>
+                </form>
+              {% endif %}
+            </div></td>
+          </tr>
+        {% endfor %}
+      </table>
+    </div>
+  {% endif %}
+{% endblock %}

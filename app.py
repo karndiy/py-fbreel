@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import threading
 from datetime import datetime, timedelta
 
@@ -423,15 +424,22 @@ def history_where(f: dict) -> tuple[str, list]:
     return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
 
 
+RETURN_PAGES = {"queue", "dashboard"}  # pages (besides Download) whose forms post to cancel/retry
+
+
 def back_to_index():
-    """Redirect to the Download page, keeping the History filters the form was posted from."""
+    """Redirect back to the page the form was posted from (Queue, Dashboard, or the filtered Download page)."""
+    if request.form.get("next") in RETURN_PAGES:
+        return redirect(url_for(request.form["next"]))
     return redirect(url_for("index", **history_filters(request.form, "back_")))
 
 
 @app.context_processor
 def inject_counts():
-    count = get_db().execute("SELECT COUNT(*) FROM downloads WHERE status = 'success'").fetchone()[0]
-    return {"video_count": count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH, "max_list": MAX_LIST}
+    db = get_db()
+    count = db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'success'").fetchone()[0]
+    queue_count = db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'downloading'").fetchone()[0]
+    return {"video_count": count, "queue_count": queue_count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH, "max_list": MAX_LIST}
 
 
 # ---------- Routes ----------
@@ -867,16 +875,55 @@ def api_cancel(item_id):
     return jsonify({"cancelled": bool(cancel_jobs([item_id]))})
 
 
-@app.get("/api/stats")
-def api_stats():
+def collect_stats() -> dict:
+    """Totals per status, disk usage and settings. Shared by the Dashboard and /api/stats."""
     counts = {k: 0 for k in ("success", "failed", "downloading", "cancelled")}
     counts.update(get_db().execute("SELECT status, COUNT(*) FROM downloads GROUP BY status").fetchall())
     counts["total"] = sum(counts.values())
     used, files = dir_usage(DOWNLOAD_DIR)
-    return jsonify({"counts": counts, **get_settings(), "max_parallel": JOB_SLOTS.limit,
-                    "download_dir": DOWNLOAD_DIR, "used_bytes": used, "files": files,
-                    "free_bytes": shutil.disk_usage(DOWNLOAD_DIR).free,
-                    "ytdlp": yt_dlp.version.__version__, "ffmpeg": shutil.which("ffmpeg") is not None})
+    return {"counts": counts, **get_settings(), "max_parallel": JOB_SLOTS.limit,
+            "download_dir": DOWNLOAD_DIR, "used_bytes": used, "files": files,
+            "free_bytes": shutil.disk_usage(DOWNLOAD_DIR).free,
+            "ytdlp": yt_dlp.version.__version__, "ffmpeg": shutil.which("ffmpeg") is not None}
+
+
+@app.get("/api/stats")
+def api_stats():
+    return jsonify(collect_stats())
+
+
+# ---------- Menu pages: Dashboard, Queue, AI / MCP, User Manual ----------
+@app.get("/dashboard")
+def dashboard():
+    db = get_db()
+    failures = db.execute("SELECT * FROM downloads WHERE status IN ('failed', 'cancelled')"
+                          " ORDER BY id DESC LIMIT 5").fetchall()
+    return render_template("dashboard.html", stats=collect_stats(), recent=playable_videos()[:6],
+                           failures=failures, qualities=QUALITIES, active="dashboard")
+
+
+@app.get("/queue")
+def queue():
+    db = get_db()
+    jobs = db.execute("SELECT * FROM downloads WHERE status = 'downloading' ORDER BY id").fetchall()
+    finished = db.execute("SELECT * FROM downloads WHERE status != 'downloading' ORDER BY id DESC LIMIT 10").fetchall()
+    return render_template("queue.html", jobs=jobs, finished=finished, active="queue")
+
+
+@app.get("/ai")
+def ai():
+    server_path = os.path.join(BASE_DIR, "mcp_server.py")
+    base_url = request.host_url.rstrip("/")
+    desktop = {"mcpServers": {"reel": {"command": sys.executable, "args": [server_path]}}}
+    if base_url != "http://127.0.0.1:5000":
+        desktop["mcpServers"]["reel"]["env"] = {"REEL_URL": base_url}
+    return render_template("ai.html", python=sys.executable, server_path=server_path, base_url=base_url,
+                           desktop_json=json.dumps(desktop, indent=2), active="ai")
+
+
+@app.get("/manual")
+def manual():
+    return render_template("manual.html", active="manual")
 
 
 @app.get("/healthz")

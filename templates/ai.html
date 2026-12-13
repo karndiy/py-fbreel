@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}AI / MCP · Reel Downloader{% endblock %}
+
+{% block styles %}
+    .sections { display: grid; gap: 16px; max-width: 900px; }
+    .card h2 { margin: 0 0 6px; font-size: 1.1rem; }
+    .desc { color: var(--sub); font-size: .9rem; margin: 0 0 12px; line-height: 1.5; }
+    .step { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent);
+            color: var(--accent-text); font-size: .8rem; margin-right: 6px; }
+    .code { position: relative; }
+    .code pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin: 0;
+                overflow-x: auto; font-size: .85rem; line-height: 1.45; }
+    .code button { position: absolute; top: 6px; right: 6px; padding: 4px 10px; font-size: .78rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { white-space: nowrap; }
+    td code, p code, li code { font-size: .85em; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+    .status { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .pill { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: .82rem; background: var(--soft); }
+    .pill.yes { background: var(--ok-bg); color: var(--ok); } .pill.no { background: var(--err-bg); color: var(--err); }
+    ul.prompts { margin: 0; padding-left: 20px; line-height: 1.8; }
+{% endblock %}
+
+{% block content %}
+  <h1>🤖 AI / MCP</h1>
+  <div class="sections">
+
+    <div class="card">
+      <h2>Let AI assistants use your downloader</h2>
+      <p class="desc">This app includes an <strong>MCP server</strong> (Model Context Protocol). Once you connect it,
+        Claude Code, Claude Desktop or any other MCP client can search your downloads, read their details and local
+        file paths, and start, retry or cancel downloads for you. Keep this app running: the MCP server talks to it
+        at <code>{{ base_url }}</code>.</p>
+      <div class="status">
+        <span class="pill" id="api-status">Checking API...</span>
+        <span class="muted" id="api-detail"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">1</span>Claude Code</h2>
+      <p class="desc">Run this once in a terminal. Afterwards, type <code>/mcp</code> in Claude Code to check that
+        <code>reel</code> is connected.</p>
+      <div class="code"><pre id="cmd-code">claude mcp add reel{% if base_url != 'http://127.0.0.1:5000' %} -e REEL_URL={{ base_url }}{% endif %} -- "{{ python }}" "{{ server_path }}"</pre>
+        <button type="button" data-copy="cmd-code">Copy</button></div>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">2</span>Claude Desktop (or another MCP client)</h2>
+      <p class="desc">Add this to <code>claude_desktop_config.json</code> (Settings → Developer → Edit config), then
+        restart Claude Desktop.</p>
+      <div class="code"><pre id="desktop-code">{{ desktop_json }}</pre>
+        <button type="button" data-copy="desktop-code">Copy</button></div>
+      <p class="desc" style="margin-top:10px">Running the app in Docker or on another computer? Set the
+        <code>REEL_URL</code> environment variable to its address, for example <code>http://192.168.1.20:5000</code>.</p>
+    </div>
+
+    <div class="card">
+      <h2>Tools the AI gets</h2>
+      <table>
+        <tr><th>Tool</th><th>What it does</th><th>Changes data?</th></tr>
+        <tr><td><code>list_downloads(query, status, page)</code></td>
+            <td>Search history by title, URL or ID; filter by status (all, success, downloading, failed); 25 per page</td><td>No</td></tr>
+        <tr><td><code>get_download(download_id)</code></td>
+            <td>One download: status, error, size, local file path, play link, live progress</td><td>No</td></tr>
+        <tr><td><code>get_stats()</code></td>
+            <td>Totals per status, disk usage, download folder, settings</td><td>No</td></tr>
+        <tr><td><code>download_reels(urls)</code></td>
+            <td>Start downloading up to 500 Facebook URLs in the background</td><td>Yes</td></tr>
+        <tr><td><code>retry_download(download_id)</code></td>
+            <td>Retry a failed or cancelled download</td><td>Yes</td></tr>
+        <tr><td><code>cancel_download(download_id)</code></td>
+            <td>Stop a running or queued download (partial files are deleted)</td><td>Yes</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Things to ask</h2>
+      <ul class="prompts">
+        <li>“Download these reels: …” (paste links)</li>
+        <li>“Which of my downloads failed, and why? Retry the ones that look temporary.”</li>
+        <li>“Find my videos about cooking and give me their file paths.”</li>
+        <li>“How much disk space are my reels using?”</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>JSON API</h2>
+      <p class="desc">The MCP server uses this API, and you can call it from your own scripts too. POST requests must
+        send a JSON body (<code>Content-Type: application/json</code>), so other websites can't trigger them
+        through your browser.</p>
+      <table>
+        <tr><th>Request</th><th>Returns</th></tr>
+        <tr><td><code>GET /api/downloads?q=&amp;status=&amp;page=</code></td><td>Paged, filtered history</td></tr>
+        <tr><td><code>GET /api/downloads/&lt;id&gt;</code></td><td>One download (404 if missing)</td></tr>
+        <tr><td><code>GET /api/stats</code></td><td>Counts, disk usage, settings</td></tr>
+        <tr><td><code>POST /api/downloads</code> <code>{"urls": [...]}</code></td><td>Started ids, busy and invalid URLs</td></tr>
+        <tr><td><code>POST /api/downloads/&lt;id&gt;/retry</code></td><td><code>{"started", "busy", "stopping"}</code></td></tr>
+        <tr><td><code>POST /api/downloads/&lt;id&gt;/cancel</code></td><td><code>{"cancelled": true|false}</code></td></tr>
+      </table>
+    </div>
+  </div>
+{% endblock %}
+
+{% block scripts %}
+  <script>
+    document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(document.getElementById(btn.dataset.copy).textContent);
+        btn.textContent = 'Copied ✓';
+      } catch (e) { btn.textContent = 'Select & copy'; }
+      setTimeout(() => btn.textContent = 'Copy', 1500);
+    }));
+    fetch('{{ url_for("api_stats") }}').then(r => r.json()).then(d => {
+      const s = document.getElementById('api-status');
+      s.textContent = '✓ API online'; s.className = 'pill yes';
+      document.getElementById('api-detail').textContent =
+        `${d.counts.success} videos · ${d.counts.downloading} active · ${d.counts.failed + d.counts.cancelled} failed`;
+    }).catch(() => {
+      const s = document.getElementById('api-status');
+      s.textContent = '✕ API not reachable'; s.className = 'pill no';
+    });
+  </script>
+{% endblock %}

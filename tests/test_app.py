@@ -1164,3 +1164,83 @@ def test_api_stats(client):
     d = client.get("/api/stats").get_json()
     assert d["counts"] == {"success": 3, "failed": 2, "downloading": 1, "cancelled": 1, "total": 7}
     assert {"max_parallel", "quality", "used_bytes", "free_bytes", "download_dir", "ytdlp"} <= set(d)
+
+
+# ---------- New menu pages: Dashboard, Queue, AI / MCP, User Manual ----------
+def test_nav_has_all_menu_items(client):
+    html = client.get("/").data.decode()
+    for href in ('href="/dashboard"', 'href="/"', 'href="/queue"', 'href="/videos"', 'href="/ai"',
+                 'href="/settings"', 'href="/manual"'):
+        assert href in html, href
+
+
+@pytest.mark.parametrize("path,active", [("/dashboard", "Dashboard"), ("/queue", "Queue"),
+                                         ("/ai", "AI / MCP"), ("/manual", "User Manual")])
+def test_menu_pages_render_and_highlight(client, path, active):
+    r = client.get(path)
+    assert r.status_code == 200
+    import re
+    assert re.search(r'class="active">[^<]*' + re.escape(active), r.data.decode())
+
+
+def test_dashboard_stats(client, monkeypatch):
+    seed_history()
+    html = client.get("/dashboard").data.decode()
+    import re
+    tiles = dict(re.findall(r'<div class="stat-label">([^<]+)</div>\s*<div class="stat-value">([^<]+)</div>', html))
+    assert tiles["Videos"] == "3" and tiles["Failed / cancelled"] == "3" and tiles["Active"] == "1"
+    assert tiles["Total downloads"] == "7"
+    assert 'action="/retry/7"' in html  # recent failures can be retried from the dashboard
+    assert '<input type="hidden" name="next" value="dashboard">' in html
+
+
+def test_dashboard_empty(client):
+    html = client.get("/dashboard").data.decode()
+    assert "No downloads yet" in html
+
+
+def test_queue_shows_active_in_order_and_recent(client):
+    seed_history(n_running=0)
+    a = insert_downloading("https://www.facebook.com/reel/a")
+    b = insert_downloading("https://www.facebook.com/reel/b")
+    appmod.set_progress(a, phase="downloading", percent=10.0)
+    html = client.get("/queue").data.decode()
+    assert html.index("/reel/a") < html.index("/reel/b")           # queue order (oldest first)
+    assert f'data-id="{a}"' in html and f'action="/cancel/{a}"' in html
+    assert "Recently finished" in html and "success clip 3" in html
+    assert 'class="count">2<' in client.get("/").data.decode().split('href="/queue"')[1][:200]  # nav badge
+
+
+def test_queue_empty(client):
+    assert "Nothing is downloading" in client.get("/queue").data.decode()
+
+
+def test_actions_return_to_queue_or_dashboard(client):
+    insert_downloading()
+    r = client.post("/cancel/1", data={"next": "queue"})
+    assert r.headers["Location"].endswith("/queue")
+    r = client.post("/retry/1", data={"next": "dashboard"})
+    assert r.headers["Location"].endswith("/dashboard")
+    r = client.post("/cancel-all", data={"next": "https://evil.example"})
+    assert r.headers["Location"].endswith("/")
+
+
+def test_ai_page_has_setup_and_all_tools(client):
+    import asyncio, json, re, sys
+    import mcp_server
+    html = client.get("/ai").data.decode()
+    server_path = os.path.join(os.path.dirname(appmod.__file__), "mcp_server.py")
+    assert "claude mcp add reel" in html and json.dumps(server_path)[1:-1].replace("\\\\", "\\") in html.replace("\\\\", "\\")
+    tools = [t.name for t in asyncio.run(mcp_server.server.list_tools())]
+    for name in tools:  # page documents every tool the server really has
+        assert f"<code>{name}" in html, name
+    assert len(re.findall(r"<code>(\w+)\(", html)) == len(tools)
+
+
+def test_manual_sections(client):
+    html = client.get("/manual").data.decode()
+    import re
+    ids = re.findall(r'<section id="([\w-]+)"', html)
+    assert len(ids) >= 8 and len(set(ids)) == len(ids)
+    for i in ids:  # table of contents links to every section
+        assert f'href="#{i}"' in html

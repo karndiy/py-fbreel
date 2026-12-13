@@ -87,6 +87,16 @@
     .ok { color: var(--ok); } .fail { color: var(--err); } .run { color: var(--accent); }
     .muted { color: var(--muted); font-size: .8rem; word-break: break-all; }
     .empty { text-align: center; padding: 50px 20px; color: var(--muted); }
+    /* live progress + job buttons (Download, Queue, Dashboard) */
+    .bar { height: 10px; background: var(--soft); border-radius: 5px; overflow: hidden; margin-top: 6px; }
+    .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+    .bar.indeterminate > div { width: 30%; animation: slide 1.2s infinite linear; }
+    @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+    .pinfo { font-size: .8rem; color: var(--sub); margin-top: 4px; }
+    button.retry { background: var(--soft); color: var(--accent); padding: 6px 10px; font-weight: 500; }
+    button.retry:hover { filter: brightness(.95); }
+    button.cancel { background: var(--err-bg); color: var(--err); padding: 6px 10px; font-weight: 500; }
+    button.cancel:hover { filter: brightness(.95); }
     {% block styles %}{% endblock %}
   </style>
 </head>
@@ -94,10 +104,15 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand"><span class="logo">▶</span> Reel Downloader</div>
     <nav class="nav">
+      <a href="{{ url_for('dashboard') }}" class="{{ 'active' if active == 'dashboard' }}">📊 Dashboard</a>
       <a href="{{ url_for('index') }}" class="{{ 'active' if active == 'download' }}">⬇️ Download</a>
+      <a href="{{ url_for('queue') }}" class="{{ 'active' if active == 'queue' }}">⏳ Queue
+        {% if queue_count %}<span class="count">{{ queue_count }}</span>{% endif %}</a>
       <a href="{{ url_for('videos') }}" class="{{ 'active' if active == 'videos' }}">🎬 Videos
         <span class="count">{{ video_count }}</span></a>
+      <a href="{{ url_for('ai') }}" class="{{ 'active' if active == 'ai' }}">🤖 AI / MCP</a>
       <a href="{{ url_for('settings') }}" class="{{ 'active' if active == 'settings' }}">⚙️ Settings</a>
+      <a href="{{ url_for('manual') }}" class="{{ 'active' if active == 'manual' }}">📖 User Manual</a>
     </nav>
     <div class="side-bottom">
       <div class="side-label">Theme</div>
@@ -140,6 +155,49 @@
       btns.forEach(b => b.addEventListener('click', () => apply(b.dataset.setTheme)));
       apply(document.documentElement.dataset.theme);
     })();
+  </script>
+  <script>
+    // Live progress for any element with class "job" and data-id (Download history rows, Queue cards).
+    // Reloads the page when a job finishes so its final state shows.
+    const fmtBytes = n => {
+      if (!n) return '?';
+      const u = ['B', 'KB', 'MB', 'GB']; let i = 0;
+      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+      return n.toFixed(1) + ' ' + u[i];
+    };
+    const fmtEta = s => s == null ? '' : (s >= 60 ? Math.floor(s / 60) + 'm ' : '') + Math.round(s % 60) + 's left';
+
+    async function poll() {
+      const rows = [...document.querySelectorAll('.job[data-id]')];
+      if (!rows.length) return;
+      try {
+        const res = await fetch('{{ url_for("api_progress") }}?ids=' + rows.map(r => r.dataset.id).join(','));
+        const data = await res.json();
+        for (const row of rows) {
+          const p = data[row.dataset.id];
+          if (!p || p.status !== 'downloading') { location.reload(); return; }  // finished or failed
+          const bar = row.querySelector('.bar'), info = row.querySelector('.pinfo');
+          if (p.percent != null) {
+            bar.classList.remove('indeterminate');
+            bar.firstElementChild.style.width = p.percent + '%';
+          }
+          if (p.phase === 'downloading') {
+            info.textContent = (p.percent != null ? p.percent.toFixed(1) + '% · ' : '') +
+              fmtBytes(p.downloaded) + ' / ' + fmtBytes(p.total) +
+              (p.speed ? ' · ' + fmtBytes(p.speed) + '/s' : '') +
+              (p.eta != null ? ' · ' + fmtEta(p.eta) : '');
+          } else if (p.phase === 'queued') {
+            info.textContent = '⏳ Queued — waiting for a free slot...';
+          } else if (p.phase === 'processing') {
+            info.textContent = '100% · Finishing...';
+          } else {
+            info.textContent = 'Fetching video info...';
+          }
+        }
+      } catch (e) { /* server busy or restarting; try again */ }
+      setTimeout(poll, 700);
+    }
+    poll();
   </script>
   {% block scripts %}{% endblock %}
 </body>
