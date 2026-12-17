@@ -726,30 +726,6 @@ def upload_list():
     return redirect(url_for("index"))
 
 
-@app.post("/page-reels")
-def page_reels():
-    """Find the reels on a Facebook page's Reels tab and queue them all for download."""
-    page_url = (request.form.get("page_url") or "").strip()
-    if not page_url or not PAGE_URL_RE.match(page_url):
-        flash(_("Please enter a valid Facebook Page URL (facebook.com)."), "error")
-        return redirect(url_for("index"))
-    try:
-        urls = find_page_reels(page_url)
-    except PageScrapeError as exc:
-        flash(str(exc), "error")
-        return redirect(url_for("index"))
-    except Exception:  # noqa: BLE001 - network/parse failures: log, report, don't crash the request
-        app.logger.exception("find_page_reels failed for %r", page_url)
-        flash(_("Could not read that page. Facebook may be blocking automated requests."), "error")
-        return redirect(url_for("index"))
-    if not urls:
-        flash(_("No reels found on that page. It may have none, be private, or require login to view."), "error")
-        return redirect(url_for("index"))
-    flash(_n("Found {n} reel on that page.", "Found {n} reels on that page.", len(urls)), "success")
-    enqueue_urls(urls[:MAX_BATCH], single_messages=False)
-    return redirect(url_for("index"))
-
-
 @app.get("/list-template.json")
 def list_template():
     """Sample list_for_download.json users can fill in."""
@@ -984,6 +960,24 @@ def api_retry(item_id):
 @app.post("/api/downloads/<int:item_id>/cancel")
 def api_cancel(item_id):
     return jsonify({"cancelled": bool(cancel_jobs([item_id]))})
+
+
+@app.post("/api/page-reels")
+def api_page_reels():
+    """Find the reels on a Facebook page's Reels tab (the client shows them so the user can pick which to download)."""
+    page_url = ((request.get_json(silent=True) or {}).get("page_url") or "").strip()
+    if not page_url or not PAGE_URL_RE.match(page_url):
+        return api_error(_("Please enter a valid Facebook Page URL (facebook.com)."), 400)
+    try:
+        urls = find_page_reels(page_url)
+    except PageScrapeError as exc:
+        return api_error(str(exc), 502)
+    except Exception:  # noqa: BLE001 - network/parse failures: log, report, don't crash the request
+        app.logger.exception("find_page_reels failed for %r", page_url)
+        return api_error(_("Could not read that page. Facebook may be blocking automated requests."), 502)
+    if not urls:
+        return jsonify({"urls": [], "message": _("No reels found on that page. It may have none, be private, or require login to view.")})
+    return jsonify({"urls": urls[:MAX_BATCH]})
 
 
 def collect_stats() -> dict:

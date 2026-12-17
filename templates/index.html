@@ -38,6 +38,9 @@
     .preview li { word-break: break-all; }
     .preview li.bad { color: var(--err); }
     .preview .err { color: var(--err); }
+    .preview li label { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
+    .preview li input[type=checkbox] { margin-top: 3px; flex: none; }
+    .select-all { display: flex; align-items: center; gap: 6px; font-size: .85rem; cursor: pointer; white-space: nowrap; }
 {% endblock %}
 
 {% macro keep() %}{% for k, v in hist.items() %}<input type="hidden" name="back_{{ k }}" value="{{ v }}">{% endfor %}{% endmacro %}
@@ -79,13 +82,24 @@
 
   <div class="card" style="margin-bottom:16px">
     <h2 style="margin-top:0">{{ _('Find reels from a Page') }}</h2>
-    <form class="page" id="page-form" method="post" action="{{ url_for('page_reels') }}">
+    <form class="page" id="page-form">
       <input type="url" name="page_url" id="page_url" required aria-label="{{ _('Facebook Page URL') }}"
              placeholder="{{ _('Paste a Facebook Page link, e.g. facebook.com/yourpage') }}">
       <button type="submit" id="page-btn">{{ _('Find reels') }}</button>
     </form>
     <div class="hint">
-      <span>{{ _('Downloads every reel on the page\'s Reels tab (the newest batch Facebook shows without logging in).') }}</span>
+      <span>{{ _('Finds the reels on the page\'s Reels tab (the newest batch Facebook shows without logging in) so you can pick which ones to download.') }}</span>
+    </div>
+    <div class="preview" id="page-preview" hidden>
+      <div class="preview-head">
+        <label class="select-all"><input type="checkbox" id="page-select-all" aria-label="{{ _('Select all') }}">{{ _('Select all') }}</label>
+        <span id="page-summary"></span>
+        <span class="preview-actions">
+          <button type="button" class="del" id="page-clear">{{ _('Clear') }}</button>
+          <button type="button" id="page-dl-btn" disabled>{{ _('Download') }}</button>
+        </span>
+      </div>
+      <ul id="page-list"></ul>
     </div>
   </div>
 
@@ -213,6 +227,8 @@
       notJson: {{ _('not valid JSON') | tojson }},
       badFormat: {{ _('expected a list of URLs or an object with a "urls" list') | tojson }},
       searching: {{ _('Searching...') | tojson }},
+      findReels: {{ _('Find reels') | tojson }},
+      searchFailed: {{ _('Search failed. Check your connection and try again.') | tojson }},
     };
     const fmt = (s, v) => s.replace(/\{(\w+)\}/g, (m, k) => k in v ? v[k] : m);
 
@@ -243,7 +259,79 @@
     // ---- Find reels from a Page ----
     (() => {
       const form = document.getElementById('page-form'), btn = document.getElementById('page-btn');
-      form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = T.searching; });
+      const input = document.getElementById('page_url');
+      const preview = document.getElementById('page-preview'), list = document.getElementById('page-list');
+      const summary = document.getElementById('page-summary'), selectAll = document.getElementById('page-select-all');
+      const dlBtn = document.getElementById('page-dl-btn');
+      const dlForm = document.getElementById('dl-form'), urlsBox = document.getElementById('urls');
+
+      const message = (text, isError) => {
+        list.innerHTML = ''; summary.textContent = '';
+        const li = document.createElement('li');
+        if (isError) li.className = 'err';
+        li.textContent = text;
+        list.append(li);
+        preview.hidden = false;
+      };
+
+      const updateSummary = () => {
+        const boxes = [...list.querySelectorAll('input[type=checkbox]')];
+        const n = boxes.filter(b => b.checked).length;
+        summary.textContent = n ? fmt(n === 1 ? T.ready1 : T.readyN, {n}) : '';
+        dlBtn.disabled = n === 0;
+        dlBtn.textContent = n ? fmt(n === 1 ? T.download : T.downloadN, {n}) : T.download;
+        selectAll.checked = boxes.length > 0 && n === boxes.length;
+      };
+
+      const render = urls => {
+        list.innerHTML = '';
+        urls.forEach(u => {
+          const li = document.createElement('li'), label = document.createElement('label');
+          const cb = document.createElement('input');
+          cb.type = 'checkbox'; cb.value = u; cb.checked = true;
+          cb.addEventListener('change', updateSummary);
+          label.append(cb, document.createTextNode(u));
+          li.append(label);
+          list.append(li);
+        });
+        preview.hidden = false;
+        updateSummary();
+      };
+
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        btn.disabled = true; btn.textContent = T.searching;
+        try {
+          const res = await fetch({{ url_for('api_page_reels') | tojson }}, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({page_url: input.value.trim()}),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.error) message(data.error || T.searchFailed, true);
+          else if (!data.urls || !data.urls.length) message(data.message || T.searchFailed, false);
+          else render(data.urls);
+        } catch (err) {
+          message(T.searchFailed, true);
+        } finally {
+          btn.disabled = false; btn.textContent = T.findReels;
+        }
+      });
+
+      selectAll.addEventListener('change', () => {
+        list.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = selectAll.checked; });
+        updateSummary();
+      });
+
+      document.getElementById('page-clear').addEventListener('click', () => {
+        preview.hidden = true; list.innerHTML = ''; selectAll.checked = false;
+      });
+
+      dlBtn.addEventListener('click', () => {
+        const chosen = [...list.querySelectorAll('input[type=checkbox]:checked')].map(cb => cb.value);
+        if (!chosen.length) return;
+        urlsBox.value = chosen.join('\n');
+        dlForm.requestSubmit();
+      });
     })();
 
     // ---- Upload list (JSON) ----

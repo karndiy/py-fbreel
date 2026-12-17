@@ -673,7 +673,12 @@ def test_reels_tab_url(page_url, expected):
 
 def test_index_has_page_reels_form(client):
     html = client.get("/").data.decode()
-    assert 'action="/page-reels"' in html and 'name="page_url"' in html
+    assert 'id="page-form"' in html and 'name="page_url"' in html
+    assert 'id="page-preview"' in html and 'id="page-select-all"' in html
+
+
+def post_page_reels(client, page_url):
+    return client.post("/api/page-reels", json={"page_url": page_url})
 
 
 def test_page_reels_invalid_url(client, monkeypatch):
@@ -681,45 +686,47 @@ def test_page_reels_invalid_url(client, monkeypatch):
         raise AssertionError("should not scrape an invalid page URL")
     monkeypatch.setattr(appmod, "find_page_reels", boom)
     for bad in ("", "https://youtube.com/somepage", "not a url"):
-        html = client.post("/page-reels", data={"page_url": bad}, follow_redirects=True).data.decode()
-        assert "Please enter a valid Facebook Page URL" in html
+        r = post_page_reels(client, bad)
+        assert r.status_code == 400 and "Please enter a valid Facebook Page URL" in r.get_json()["error"]
     assert rows() == []
 
 
-def test_page_reels_found_queues_downloads(client, monkeypatch):
-    urls = [f"https://www.facebook.com/reel/{i}" for i in (1, 2)]
+def test_page_reels_found_returns_urls(client, monkeypatch):
+    urls = [f"https://www.facebook.com/reel/{i}" for i in (1, 2, 3)]
     monkeypatch.setattr(appmod, "find_page_reels", lambda page_url: urls)
-    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
-    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
-                       follow_redirects=True).data.decode()
-    assert "Found 2 reels on that page." in html and "Started 2 downloads." in html
-    assert [r["url"] for r in rows()] == urls
-    assert all(r["status"] == "success" for r in rows())
+    r = post_page_reels(client, "https://www.facebook.com/somepage")
+    assert r.status_code == 200 and r.get_json() == {"urls": urls}
+    assert rows() == []  # nothing queued yet: the client lets the user pick, then posts to /download
 
 
 def test_page_reels_none_found(client, monkeypatch):
     monkeypatch.setattr(appmod, "find_page_reels", lambda page_url: [])
-    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
-                       follow_redirects=True).data.decode()
-    assert "No reels found on that page." in html and rows() == []
+    r = post_page_reels(client, "https://www.facebook.com/somepage")
+    data = r.get_json()
+    assert r.status_code == 200 and data["urls"] == [] and "No reels found on that page." in data["message"]
 
 
 def test_page_reels_login_wall(client, monkeypatch):
     def boom(_url):
         raise appmod.PageScrapeError("That page needs you to be logged in to Facebook to view it.")
     monkeypatch.setattr(appmod, "find_page_reels", boom)
-    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
-                       follow_redirects=True).data.decode()
-    assert "needs you to be logged in to Facebook" in html and rows() == []
+    r = post_page_reels(client, "https://www.facebook.com/somepage")
+    assert r.status_code == 502 and "needs you to be logged in to Facebook" in r.get_json()["error"]
+    assert rows() == []
 
 
 def test_page_reels_scrape_error(client, monkeypatch):
     def boom(_url):
         raise TimeoutError("network is unreachable")
     monkeypatch.setattr(appmod, "find_page_reels", boom)
-    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
-                       follow_redirects=True).data.decode()
-    assert "Could not read that page." in html and rows() == []
+    r = post_page_reels(client, "https://www.facebook.com/somepage")
+    assert r.status_code == 502 and "Could not read that page." in r.get_json()["error"]
+    assert rows() == []
+
+
+def test_page_reels_requires_json(client):
+    r = client.post("/api/page-reels", data={"page_url": "https://www.facebook.com/somepage"})
+    assert r.status_code == 415
 
 
 def fake_http_error(status, reason="Error"):
@@ -748,14 +755,14 @@ def test_find_page_reels_http_error_messages(monkeypatch, status, message):
     assert message in str(exc_info.value)
 
 
-def test_page_reels_http_error_surfaces_in_flash(client, monkeypatch):
+def test_page_reels_http_error_surfaces_in_response(client, monkeypatch):
     def boom(_url):
         raise appmod.PageScrapeError("Facebook returned an error (500) for that page. It may not be a public "
                                      "Page — try its plain facebook.com/<name> link instead.")
     monkeypatch.setattr(appmod, "find_page_reels", boom)
-    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/61594930464834/"},
-                       follow_redirects=True).data.decode()
-    assert "Facebook returned an error (500)" in html and rows() == []
+    r = post_page_reels(client, "https://www.facebook.com/61594930464834/")
+    assert r.status_code == 502 and "Facebook returned an error (500)" in r.get_json()["error"]
+    assert rows() == []
 
 
 # ---------- Docker support ----------
