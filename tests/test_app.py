@@ -98,6 +98,14 @@ def test_videos_and_play(client, monkeypatch):
     assert b'href="/play/1"' in client.get("/").data
 
 
+def test_play_has_mode_switch(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    page = client.get("/play/1").data.decode()
+    assert 'data-set-mode="default"' in page and 'data-set-mode="cinema"' in page
+    assert "localStorage.getItem('playerMode')" in page
+
+
 def test_play_missing_redirects(client, monkeypatch):
     r = client.get("/play/42", follow_redirects=True)
     assert b"Video not found" in r.data

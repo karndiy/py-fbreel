@@ -18,7 +18,7 @@ watch progress live, then play the videos in the built-in player. Built with Fla
 - **History**: search by title, link or video ID, filter by status, 25 rows per page
 - **Dashboard**: totals, disk use, recent videos and recent problems at a glance
 - **Videos library** with thumbnails, search, date filter and sort
-- **Player** with playlist, prev/next, speed, loop, auto-play next and keyboard shortcuts (Space, ←/→, F)
+- **Player** with playlist, prev/next, speed, loop, auto-play next, Default/Cinema view and keyboard shortcuts (Space, ←/→, F)
 - **Languages**: English, ไทย (Thai), 中文 (Chinese); the first visit follows the browser's language
 - **Themes**: Light, Warm and Dark
 - **AI / MCP**: let Claude Code, Claude Desktop or any MCP client search and manage your downloads

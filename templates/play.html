@@ -4,8 +4,14 @@
 {% block styles %}
     .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
     @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+    body[data-player-mode="cinema"] .layout { grid-template-columns: 1fr; }
     .player { background: #000; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; }
     .player video { width: 100%; max-height: 78vh; display: block; background: #000; }
+    body[data-player-mode="cinema"] .player video { max-height: 92vh; }
+    .mode-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .mode-switch button { background: var(--input-bg); color: var(--text); padding: 6px 10px; font-size: .85rem; border: none; cursor: pointer; }
+    .mode-switch button:hover { background: var(--soft); }
+    .mode-switch button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
     .title { font-size: 1.05rem; margin: 14px 0 6px; white-space: pre-wrap; word-break: break-word; }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
     .controls select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--input-border);
@@ -34,6 +40,10 @@
         <a class="btn" href="{{ url_for('videos', **filters) }}">← {{ _('Back to videos') }}</a>
         {% if prev_id %}<a class="btn" href="{{ url_for('play', item_id=prev_id, **filters) }}">⏮ {{ _('Prev') }}</a>{% endif %}
         {% if next_id %}<a class="btn" href="{{ url_for('play', item_id=next_id, **filters) }}" id="next-link">{{ _('Next') }} ⏭</a>{% endif %}
+        <div class="mode-switch" role="group" aria-label="{{ _('Player mode') }}">
+          <button type="button" data-set-mode="default">▭ {{ _('Default') }}</button>
+          <button type="button" data-set-mode="cinema">🎬 {{ _('Cinema') }}</button>
+        </div>
         <label>{{ _('Speed') }}
           <select id="speed">
             {% for s in ['0.5', '0.75', '1', '1.25', '1.5', '2'] %}<option value="{{ s }}" {{ 'selected' if s == '1' }}>{{ s }}×</option>{% endfor %}
@@ -97,6 +107,18 @@
         else if (e.key === 'ArrowLeft') video.currentTime -= 5;
         else if (e.key === 'f') document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen();
       });
+    })();
+
+    // ---- Player mode: Default / Cinema (remembered between videos, like theme) ----
+    (() => {
+      const btns = document.querySelectorAll('[data-set-mode]');
+      const apply = mode => {
+        document.body.dataset.playerMode = mode;
+        localStorage.setItem('playerMode', mode);
+        btns.forEach(b => b.setAttribute('aria-pressed', b.dataset.setMode === mode));
+      };
+      btns.forEach(b => b.addEventListener('click', () => apply(b.dataset.setMode)));
+      apply(localStorage.getItem('playerMode') || 'default');
     })();
   </script>
 {% endblock %}
