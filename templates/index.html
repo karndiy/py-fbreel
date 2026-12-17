@@ -6,6 +6,9 @@
     form.dl textarea { flex: 1; padding: 10px; font-size: 1rem; border: 1px solid var(--input-border); border-radius: 6px;
                        background: var(--input-bg); color: var(--text); font-family: inherit; resize: vertical;
                        min-height: 44px; max-height: 320px; line-height: 1.4; }
+    form.page { display: flex; gap: 8px; align-items: center; }
+    form.page input { flex: 1; padding: 10px; font-size: 1rem; border: 1px solid var(--input-border); border-radius: 6px;
+                      background: var(--input-bg); color: var(--text); font-family: inherit; }
     .hint { font-size: .8rem; color: var(--muted); margin-top: 8px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
     .hint .cnt.bad { color: var(--err); }
     table { width: 100%; border-collapse: collapse; font-size: .9rem; }
@@ -72,6 +75,18 @@
         <ul id="up-list"></ul>
       </div>
     </form>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin-top:0">{{ _('Find reels from a Page') }}</h2>
+    <form class="page" id="page-form" method="post" action="{{ url_for('page_reels') }}">
+      <input type="url" name="page_url" id="page_url" required aria-label="{{ _('Facebook Page URL') }}"
+             placeholder="{{ _('Paste a Facebook Page link, e.g. facebook.com/yourpage') }}">
+      <button type="submit" id="page-btn">{{ _('Find reels') }}</button>
+    </form>
+    <div class="hint">
+      <span>{{ _('Downloads every reel on the page\'s Reels tab (the newest batch Facebook shows without logging in).') }}</span>
+    </div>
   </div>
 
   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px">
@@ -197,6 +212,7 @@
       start1: {{ _('Start {n} download') | tojson }}, startN: {{ _('Start {n} downloads') | tojson }},
       notJson: {{ _('not valid JSON') | tojson }},
       badFormat: {{ _('expected a list of URLs or an object with a "urls" list') | tojson }},
+      searching: {{ _('Searching...') | tojson }},
     };
     const fmt = (s, v) => s.replace(/\{(\w+)\}/g, (m, k) => k in v ? v[k] : m);
 
@@ -222,6 +238,12 @@
       });
       form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = T.starting; });
       update();
+    })();
+
+    // ---- Find reels from a Page ----
+    (() => {
+      const form = document.getElementById('page-form'), btn = document.getElementById('page-btn');
+      form.addEventListener('submit', () => { btn.disabled = true; btn.textContent = T.searching; });
     })();
 
     // ---- Upload list (JSON) ----

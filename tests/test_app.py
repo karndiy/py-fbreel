@@ -658,6 +658,106 @@ def test_index_has_upload_form(client):
     assert 'href="/list-template.json"' in html
 
 
+# ---------- Find reels from a Page ----------
+@pytest.mark.parametrize("page_url,expected", [
+    ("https://www.facebook.com/somepage", "https://www.facebook.com/somepage/reels/"),
+    ("https://www.facebook.com/somepage/", "https://www.facebook.com/somepage/reels/"),
+    ("https://www.facebook.com/somepage/reels/", "https://www.facebook.com/somepage/reels/"),
+    ("https://www.facebook.com/somepage/reels", "https://www.facebook.com/somepage/reels"),
+    ("https://www.facebook.com/profile.php?id=123", "https://www.facebook.com/profile.php?id=123&sk=reels"),
+    ("https://www.facebook.com/profile.php?id=123&sk=reels", "https://www.facebook.com/profile.php?id=123&sk=reels"),
+])
+def test_reels_tab_url(page_url, expected):
+    assert appmod.reels_tab_url(page_url) == expected
+
+
+def test_index_has_page_reels_form(client):
+    html = client.get("/").data.decode()
+    assert 'action="/page-reels"' in html and 'name="page_url"' in html
+
+
+def test_page_reels_invalid_url(client, monkeypatch):
+    def boom(_url):
+        raise AssertionError("should not scrape an invalid page URL")
+    monkeypatch.setattr(appmod, "find_page_reels", boom)
+    for bad in ("", "https://youtube.com/somepage", "not a url"):
+        html = client.post("/page-reels", data={"page_url": bad}, follow_redirects=True).data.decode()
+        assert "Please enter a valid Facebook Page URL" in html
+    assert rows() == []
+
+
+def test_page_reels_found_queues_downloads(client, monkeypatch):
+    urls = [f"https://www.facebook.com/reel/{i}" for i in (1, 2)]
+    monkeypatch.setattr(appmod, "find_page_reels", lambda page_url: urls)
+    monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
+    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
+                       follow_redirects=True).data.decode()
+    assert "Found 2 reels on that page." in html and "Started 2 downloads." in html
+    assert [r["url"] for r in rows()] == urls
+    assert all(r["status"] == "success" for r in rows())
+
+
+def test_page_reels_none_found(client, monkeypatch):
+    monkeypatch.setattr(appmod, "find_page_reels", lambda page_url: [])
+    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
+                       follow_redirects=True).data.decode()
+    assert "No reels found on that page." in html and rows() == []
+
+
+def test_page_reels_login_wall(client, monkeypatch):
+    def boom(_url):
+        raise appmod.PageScrapeError("That page needs you to be logged in to Facebook to view it.")
+    monkeypatch.setattr(appmod, "find_page_reels", boom)
+    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
+                       follow_redirects=True).data.decode()
+    assert "needs you to be logged in to Facebook" in html and rows() == []
+
+
+def test_page_reels_scrape_error(client, monkeypatch):
+    def boom(_url):
+        raise TimeoutError("network is unreachable")
+    monkeypatch.setattr(appmod, "find_page_reels", boom)
+    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/somepage"},
+                       follow_redirects=True).data.decode()
+    assert "Could not read that page." in html and rows() == []
+
+
+def fake_http_error(status, reason="Error"):
+    response = type("Response", (), {"status": status, "reason": reason})()
+    return appmod.YDLHTTPError(response)
+
+
+@pytest.mark.parametrize("status,message", [
+    (404, "That page wasn't found. Check the link and try again."),
+    (500, "Facebook returned an error (500) for that page."),
+])
+def test_find_page_reels_http_error_messages(monkeypatch, status, message):
+    class FakeYDL:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def urlopen(self, _req):
+            raise fake_http_error(status)
+    monkeypatch.setattr(appmod.yt_dlp, "YoutubeDL", lambda opts: FakeYDL())
+    with appmod.app.test_request_context():
+        with pytest.raises(appmod.PageScrapeError) as exc_info:
+            appmod.find_page_reels("https://www.facebook.com/somepage")
+    assert message in str(exc_info.value)
+
+
+def test_page_reels_http_error_surfaces_in_flash(client, monkeypatch):
+    def boom(_url):
+        raise appmod.PageScrapeError("Facebook returned an error (500) for that page. It may not be a public "
+                                     "Page — try its plain facebook.com/<name> link instead.")
+    monkeypatch.setattr(appmod, "find_page_reels", boom)
+    html = client.post("/page-reels", data={"page_url": "https://www.facebook.com/61594930464834/"},
+                       follow_redirects=True).data.decode()
+    assert "Facebook returned an error (500)" in html and rows() == []
+
+
 # ---------- Docker support ----------
 def test_healthz(client):
     r = client.get("/healthz")

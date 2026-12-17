@@ -7,9 +7,12 @@ import sqlite3
 import sys
 import threading
 from datetime import datetime, timedelta
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import Flask, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 import yt_dlp
+from yt_dlp.networking.common import Request as YDLRequest
+from yt_dlp.networking.exceptions import HTTPError as YDLHTTPError
 
 from i18n import COOKIE as LANG_COOKIE, LANGS, _, _n, current_lang
 
@@ -26,6 +29,7 @@ DOWNLOAD_DIR = os.path.join(DATA_DIR, "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 FB_URL_RE = re.compile(r"^https?://(www\.|m\.|web\.)?(facebook\.com|fb\.watch)/", re.I)
+PAGE_URL_RE = re.compile(r"^https?://(www\.|m\.)?facebook\.com/", re.I)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-me")
@@ -251,6 +255,52 @@ def fetch_thumbnail(url: str):
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.extract_info(url, download=True)
+
+
+class PageScrapeError(Exception):
+    """A Facebook page that can't be read without logging in (message shown to the user as-is)."""
+
+
+REEL_VIDEO_ID_RE = re.compile(r'"video_id":"(\d+)"')
+PAGE_SCRAPE_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+
+
+def reels_tab_url(page_url: str) -> str:
+    """The page's Reels tab URL, given a plain page/profile link."""
+    parts = urlsplit(page_url)
+    query = dict(parse_qsl(parts.query))
+    if "reels" in parts.path.rstrip("/").split("/") or query.get("sk") == "reels":
+        return page_url
+    if parts.path.lower().startswith("/profile.php"):
+        query["sk"] = "reels"
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/") + "/reels/", parts.query, ""))
+
+
+def find_page_reels(page_url: str) -> list[str]:
+    """Reel links currently shown on a Facebook page's Reels tab.
+
+    Facebook has no public API for this, so the tab's HTML is scraped directly: unauthenticated requests only
+    get the first batch it renders (roughly the newest 10-20 reels), since paging further needs a GraphQL call
+    that isn't made here, and some pages answer with a login wall instead of the page at all.
+    """
+    target = reels_tab_url(page_url)
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        req = YDLRequest(target, headers={"User-Agent": PAGE_SCRAPE_UA, "Accept-Language": "en-US,en;q=0.9"})
+        try:
+            urlh = ydl.urlopen(req)
+        except YDLHTTPError as exc:
+            if exc.status == 404:
+                raise PageScrapeError(_("That page wasn't found. Check the link and try again.")) from exc
+            raise PageScrapeError(_("Facebook returned an error ({status}) for that page. It may not be a public Page — try its plain facebook.com/<name> link instead.", status=exc.status)) from exc
+        data = urlh.read().decode("utf-8", "replace")
+        final_url = urlh.geturl()
+    if "/login" in urlsplit(final_url).path.lower():
+        raise PageScrapeError(_("That page needs you to be logged in to Facebook to view it."))
+    ids = list(dict.fromkeys(REEL_VIDEO_ID_RE.findall(data)))
+    return [f"https://www.facebook.com/reel/{vid}" for vid in ids]
 
 
 def run_job(item_id: int, url: str):
@@ -673,6 +723,30 @@ def upload_list():
         flash(_n("Loaded {n} URL from {name}.", "Loaded {n} URLs from {name}.", len(urls), name=f.filename[:60]),
               "success")
     enqueue_urls(urls, single_messages=False)
+    return redirect(url_for("index"))
+
+
+@app.post("/page-reels")
+def page_reels():
+    """Find the reels on a Facebook page's Reels tab and queue them all for download."""
+    page_url = (request.form.get("page_url") or "").strip()
+    if not page_url or not PAGE_URL_RE.match(page_url):
+        flash(_("Please enter a valid Facebook Page URL (facebook.com)."), "error")
+        return redirect(url_for("index"))
+    try:
+        urls = find_page_reels(page_url)
+    except PageScrapeError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("index"))
+    except Exception:  # noqa: BLE001 - network/parse failures: log, report, don't crash the request
+        app.logger.exception("find_page_reels failed for %r", page_url)
+        flash(_("Could not read that page. Facebook may be blocking automated requests."), "error")
+        return redirect(url_for("index"))
+    if not urls:
+        flash(_("No reels found on that page. It may have none, be private, or require login to view."), "error")
+        return redirect(url_for("index"))
+    flash(_n("Found {n} reel on that page.", "Found {n} reels on that page.", len(urls)), "success")
+    enqueue_urls(urls[:MAX_BATCH], single_messages=False)
     return redirect(url_for("index"))
 
 

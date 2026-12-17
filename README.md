@@ -11,6 +11,7 @@ watch progress live, then play the videos in the built-in player. Built with Fla
 ## Features
 
 - **Download**: one link or up to 50 at once; 2 run in parallel and the rest wait in a queue (1–5, set in Settings)
+- **Find reels from a Page**: paste a Facebook Page link and it downloads every reel on that page's Reels tab
 - **Upload list**: drop a `list_for_download.json` with up to 500 links on the Download page
 - **Queue**: live progress (percent, size, speed, time left), cancel one or all; partial files are cleaned up
 - **Retry** failed or cancelled downloads, one at a time or all at once
@@ -86,6 +87,16 @@ then click **Start**. Any of these shapes works (max 500 links, 2 MB):
 
 Duplicates are removed; non-Facebook links are skipped and reported. A sample is in
 [`list_for_download.json`](list_for_download.json) and can also be downloaded from the page.
+
+## Find reels from a Page
+
+On the Download page, paste a Facebook Page link (e.g. `https://www.facebook.com/yourpage`) into **Find reels
+from a Page** and submit. The app reads that page's Reels tab and starts downloading every reel it finds.
+
+Facebook has no public API for listing a page's reels, so this reads the tab's public HTML directly, without
+logging in. That means two limits: only the newest batch the page renders up front (roughly 10–20 reels) is
+found — older ones need scrolling, which isn't done — and some pages answer with a login wall instead of
+reels, in which case you'll see an error asking you to add the reels individually instead.
 
 ## Use it from AI (MCP server)
 
