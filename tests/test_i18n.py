@@ -71,7 +71,7 @@ def test_manual_sections_match_across_languages():
         html = open(os.path.join(ROOT, "templates", "manual", f"{lang}.html"), encoding="utf-8").read()
         ids[lang] = re.findall(r'<section id="([\w-]+)"', html)
         assert all(f'href="#{i}"' in html for i in ids[lang])
-    assert ids["en"] == ids["th"] == ids["zh"] and len(ids["en"]) == 12
+    assert ids["en"] == ids["th"] == ids["zh"] and len(ids["en"]) == 13
 
 
 # ---------- Language switching ----------

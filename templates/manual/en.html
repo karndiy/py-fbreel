@@ -4,6 +4,7 @@
       <ol>
         <li><a href="#start">Getting started</a></li>
         <li><a href="#download">Download reels</a></li>
+        <li><a href="#find-page">Find reels from a Page</a></li>
         <li><a href="#upload">Upload a list</a></li>
         <li><a href="#queue">Queue &amp; cancel</a></li>
         <li><a href="#history">History, retry &amp; delete</a></li>
@@ -47,8 +48,25 @@
           once, and a link that is already downloading is skipped.</p>
       </section>
 
+      <section id="find-page" class="card">
+        <h2>3. Find reels from a Page</h2>
+        <p>Instead of copying links one by one, point the app at a whole Facebook Page and let it find the reels:</p>
+        <ol>
+          <li>Open <a href="{{ url_for('index') }}">Download</a> and paste a Page link (e.g.
+            <code>facebook.com/yourpage</code>) into <strong>Find reels from a Page</strong>, then click
+            <strong>Find reels</strong>.</li>
+          <li>Every reel found on the page's Reels tab appears in a list, each with a checkbox (all ticked by
+            default — untick any you don't want, or use <strong>Select all</strong>).</li>
+          <li>Click <strong>Download</strong> to queue the ones you picked. They go through the same download flow
+            as pasted links.</li>
+        </ol>
+        <p class="tip">Facebook has no public listing for this, so the app reads the page's public Reels tab directly,
+          without logging in. That means only the newest batch it shows up front (roughly 10–20 reels) is found, and
+          some pages answer with a login wall or an error instead — in that case, add reels individually.</p>
+      </section>
+
       <section id="upload" class="card">
-        <h2>3. Upload a list</h2>
+        <h2>4. Upload a list</h2>
         <p>For many links (up to {{ max_list }}), put them in a JSON file and drop it on the <strong>Upload list</strong>
           area of the Download page, or click it to choose the file. You see a preview first; click <strong>Start</strong>
           to begin. <a href="{{ url_for('list_template') }}">Download a sample file</a> to see the format:</p>
@@ -61,7 +79,7 @@
       </section>
 
       <section id="queue" class="card">
-        <h2>4. Queue &amp; cancel</h2>
+        <h2>5. Queue &amp; cancel</h2>
         <p>Only {{ max_parallel }} download{{ 's' if max_parallel != 1 }} run at the same time (change this in Settings);
           the rest wait in line. The <a href="{{ url_for('queue') }}">Queue</a> page shows each one's position and live
           progress: percent, size, speed and time left. The number next to <em>Queue</em> in the menu is how many are active.</p>
@@ -71,7 +89,7 @@
       </section>
 
       <section id="history" class="card">
-        <h2>5. History, retry &amp; delete</h2>
+        <h2>6. History, retry &amp; delete</h2>
         <p>The <strong>History</strong> table on the Download page lists every download, newest first, 25 per page.
           Use the search box (title, link or video ID) and the status menu to find one; use <strong>← Newer</strong> and
           <strong>Older →</strong> to move between pages.</p>
@@ -84,23 +102,24 @@
       </section>
 
       <section id="videos" class="card">
-        <h2>6. Videos &amp; player</h2>
+        <h2>7. Videos &amp; player</h2>
         <p><a href="{{ url_for('videos') }}">Videos</a> shows every finished download as a thumbnail. Search by title,
           link or ID, filter by date (today, 7 days, 30 days) and sort by newest, oldest, size or title.</p>
         <p>Click a video to play it. The playlist on the right follows your current search and filters.
           Tick <strong>Loop</strong> to repeat a video, or <strong>Auto-play next</strong> to keep watching.
+          Switch <strong>Default</strong>/<strong>Cinema</strong> view for a larger, YouTube-style theater layout.
           Keyboard: <kbd>Space</kbd> play/pause, <kbd>←</kbd>/<kbd>→</kbd> jump 5 seconds, <kbd>F</kbd> full screen.</p>
       </section>
 
       <section id="dashboard" class="card">
-        <h2>7. Dashboard</h2>
+        <h2>8. Dashboard</h2>
         <p>The <a href="{{ url_for('dashboard') }}">Dashboard</a> sums everything up: number of videos, active and failed
           downloads, total history, disk space used and free, and your quality setting. Click a tile to open the matching
           page. It also shows your latest videos and recent problems, which you can retry straight from there.</p>
       </section>
 
       <section id="ai" class="card">
-        <h2>8. AI / MCP</h2>
+        <h2>9. AI / MCP</h2>
         <p>You can let an AI assistant use the downloader through MCP (Model Context Protocol). The AI can search your
           downloads, give you file paths, and start, retry or cancel downloads when you ask it to.</p>
         <ol>
@@ -112,7 +131,7 @@
       </section>
 
       <section id="settings" class="card">
-        <h2>9. Settings</h2>
+        <h2>10. Settings</h2>
         <ul>
           <li><strong>Parallel downloads</strong> (1–5): how many run at the same time. Takes effect immediately.</li>
           <li><strong>Video quality</strong>: best available, or a limit of 1080p, 720p or 480p for smaller files.
@@ -124,14 +143,14 @@
       </section>
 
       <section id="themes" class="card">
-        <h2>10. Themes &amp; language</h2>
+        <h2>11. Themes &amp; language</h2>
         <p>Pick a language (<strong>English</strong>, <strong>ไทย</strong> or <strong>中文</strong>) and a theme
           (<strong>☀️ Light</strong>, <strong>🍂 Warm</strong> or <strong>🌙 Dark</strong>) at the bottom of the menu.
           Your choices are remembered in this browser. On a phone, open the menu with the <strong>☰</strong> button.</p>
       </section>
 
       <section id="docker" class="card">
-        <h2>11. Docker</h2>
+        <h2>12. Docker</h2>
         <p>To run the app in Docker instead of Python:</p>
         <pre>docker compose up -d</pre>
         <p>Then open <code>http://localhost:5000</code>. Videos and the database are kept in the <code>reel-data</code>
@@ -140,7 +159,7 @@
       </section>
 
       <section id="trouble" class="card">
-        <h2>12. Troubleshooting</h2>
+        <h2>13. Troubleshooting</h2>
         <dl class="trouble">
           <dt>A download fails</dt>
           <dd>Facebook changes often, so first update the downloader engine with <code>pip install -U yt-dlp</code>,

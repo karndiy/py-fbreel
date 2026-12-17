@@ -4,6 +4,7 @@
       <ol>
         <li><a href="#start">快速入门</a></li>
         <li><a href="#download">下载短视频</a></li>
+        <li><a href="#find-page">从主页查找短视频</a></li>
         <li><a href="#upload">上传列表</a></li>
         <li><a href="#queue">队列与取消</a></li>
         <li><a href="#history">历史、重试与删除</a></li>
@@ -44,8 +45,24 @@
           输入框下方的计数会显示有效链接的数量。重复的链接只下载一次，正在下载的链接会被跳过。</p>
       </section>
 
+      <section id="find-page" class="card">
+        <h2>3. 从主页查找短视频</h2>
+        <p>除了逐个复制链接，您也可以让应用读取整个 Facebook 主页，自动为您查找短视频：</p>
+        <ol>
+          <li>打开<a href="{{ url_for('index') }}">下载</a>页面，将主页链接（例如
+            <code>facebook.com/yourpage</code>）粘贴到<strong>从主页查找短视频</strong>区域，然后点击
+            <strong>查找短视频</strong>。</li>
+          <li>该主页 Reels 标签页中找到的每个短视频都会列出，并附带复选框（默认全部勾选——取消勾选不需要的项目，
+            或使用<strong>全选</strong>）。</li>
+          <li>点击<strong>下载</strong>，开始下载您选中的项目，它们会走与粘贴链接相同的下载流程。</li>
+        </ol>
+        <p class="tip">Facebook 并未公开提供此类列表，因此应用会在不登录的情况下直接读取该主页公开的 Reels 标签页。
+          这意味着只能找到主页最先显示的最新一批（大约 10–20 个），更早的需要滚动页面，本功能不会这样做；
+          有些主页会返回登录提示或错误而非短视频列表，这种情况下请逐个添加短视频链接。</p>
+      </section>
+
       <section id="upload" class="card">
-        <h2>3. 上传列表</h2>
+        <h2>4. 上传列表</h2>
         <p>链接很多时（最多 {{ max_list }} 个），可将它们写入一个 JSON 文件，拖放到下载页面的<strong>上传列表</strong>区域，
           或点击该区域选择文件。系统会先显示预览，然后点击<strong>开始</strong>。
           <a href="{{ url_for('list_template') }}">下载示例文件</a>查看格式：</p>
@@ -57,7 +74,7 @@
       </section>
 
       <section id="queue" class="card">
-        <h2>4. 队列与取消</h2>
+        <h2>5. 队列与取消</h2>
         <p>同一时间只会运行 {{ max_parallel }} 个下载（可在设置中修改），其余的排队等待。
           <a href="{{ url_for('queue') }}">队列</a>页面显示每个任务的位置和实时进度：百分比、大小、速度和剩余时间。
           菜单中<em>队列</em>旁边的数字表示正在进行的任务数。</p>
@@ -66,7 +83,7 @@
       </section>
 
       <section id="history" class="card">
-        <h2>5. 历史、重试与删除</h2>
+        <h2>6. 历史、重试与删除</h2>
         <p>下载页面上的<strong>历史</strong>表格列出所有下载，按时间从新到旧排列，每页 25 条。
           使用搜索框（标题、链接或视频 ID）和状态菜单查找记录；使用 <strong>← 较新</strong>和 <strong>较旧 →</strong>翻页。</p>
         <ul>
@@ -78,23 +95,24 @@
       </section>
 
       <section id="videos" class="card">
-        <h2>6. 视频与播放器</h2>
+        <h2>7. 视频与播放器</h2>
         <p><a href="{{ url_for('videos') }}">视频</a>页面以缩略图显示所有已完成的下载。可按标题、链接或 ID 搜索，
           按日期筛选（今天、7 天、30 天），并按最新、最早、大小或标题排序。</p>
         <p>点击视频即可播放。右侧的播放列表会沿用当前的搜索和筛选条件。
           勾选<strong>循环</strong>可重复播放，勾选<strong>自动播放下一个</strong>可连续观看。
+          切换<strong>默认</strong>/<strong>影院模式</strong>可获得更大、类似 YouTube 的观看布局。
           键盘：<kbd>Space</kbd> 播放/暂停，<kbd>←</kbd>/<kbd>→</kbd> 跳转 5 秒，<kbd>F</kbd> 全屏。</p>
       </section>
 
       <section id="dashboard" class="card">
-        <h2>7. 仪表盘</h2>
+        <h2>8. 仪表盘</h2>
         <p><a href="{{ url_for('dashboard') }}">仪表盘</a>汇总所有信息：视频数量、进行中和失败的下载、历史总数、
           已用和剩余磁盘空间，以及画质设置。点击卡片可打开对应页面。
           这里还会显示最新的视频和最近的问题，可直接在此重试。</p>
       </section>
 
       <section id="ai" class="card">
-        <h2>8. AI / MCP</h2>
+        <h2>9. AI / MCP</h2>
         <p>您可以通过 MCP（Model Context Protocol）让 AI 助手使用本下载器。AI 可以搜索您的下载、告诉您文件位置，
           并按您的要求开始、重试或取消下载。</p>
         <ol>
@@ -106,7 +124,7 @@
       </section>
 
       <section id="settings" class="card">
-        <h2>9. 设置</h2>
+        <h2>10. 设置</h2>
         <ul>
           <li><strong>同时下载数</strong>（1–5）：同一时间运行的下载数量，立即生效。</li>
           <li><strong>视频画质</strong>：最佳画质，或限制为 1080p、720p、480p 以减小文件。
@@ -117,14 +135,14 @@
       </section>
 
       <section id="themes" class="card">
-        <h2>10. 主题与语言</h2>
+        <h2>11. 主题与语言</h2>
         <p>在菜单底部可选择语言 <strong>English</strong>、<strong>ไทย</strong> 或 <strong>中文</strong>，以及主题
           <strong>☀️ 浅色</strong>、<strong>🍂 暖色</strong>或 <strong>🌙 深色</strong>。
           您的选择会保存在此浏览器中。在手机上，请用 <strong>☰</strong> 按钮打开菜单。</p>
       </section>
 
       <section id="docker" class="card">
-        <h2>11. Docker</h2>
+        <h2>12. Docker</h2>
         <p>如需用 Docker 代替 Python 运行本应用：</p>
         <pre>docker compose up -d</pre>
         <p>然后打开 <code>http://localhost:5000</code>。视频和数据库保存在 <code>reel-data</code> 卷中，
@@ -132,7 +150,7 @@
       </section>
 
       <section id="trouble" class="card">
-        <h2>12. 故障排除</h2>
+        <h2>13. 故障排除</h2>
         <dl class="trouble">
           <dt>下载失败</dt>
           <dd>Facebook 经常变化，请先用 <code>pip install -U yt-dlp</code> 更新下载引擎，重启应用，
