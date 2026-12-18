@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ _('Settings') }} · Reel Downloader{% endblock %}
+{% block title %}{{ _('Settings') }} · {{ site_name }}{% endblock %}
 
 {% block styles %}
     .sections { display: grid; gap: 16px; max-width: 760px; }
@@ -34,6 +34,19 @@
   <h1>⚙️ {{ _('Settings') }}</h1>
   <div class="sections">
 
+    <form class="card" method="post" action="{{ url_for('settings_branding_save') }}">
+      <h2>{{ _('App name') }}</h2>
+      <p class="desc">{{ _('Shown in the sidebar, browser tab and page titles.') }}</p>
+
+      <div class="field">
+        <label for="site_name">{{ _('Name') }}</label>
+        <input type="text" id="site_name" name="site_name" value="{{ s.site_name }}" maxlength="60"
+               style="max-width:320px;width:100%;" required>
+      </div>
+
+      <div class="actions-row"><button type="submit">{{ _('Save settings') }}</button></div>
+    </form>
+
     <form class="card" method="post" action="{{ url_for('settings_save') }}">
       <h2>{{ _('Downloads') }}</h2>
       <p class="desc">{{ _('Applies to new downloads.') }}</p>
@@ -64,6 +77,45 @@
 
       <div class="actions-row"><button type="submit">{{ _('Save settings') }}</button></div>
     </form>
+
+    <div class="card">
+      <h2>{{ _('Google Drive storage') }}</h2>
+      <p class="desc">{{ _("Store new videos in your Google Drive folder instead of this computer's disk.") }}</p>
+
+      <form method="post" action="{{ url_for('settings_drive_save') }}">
+        <div class="field">
+          <label for="drive_enabled">{{ _('Enable Google Drive storage') }}</label>
+          <input type="checkbox" id="drive_enabled" name="drive_enabled" {{ 'checked' if s.drive_enabled == '1' }}>
+        </div>
+        <div class="field">
+          <label for="drive_folder">{{ _('Folder link or ID') }}</label>
+          <input type="text" id="drive_folder" name="drive_folder" value="{{ s.drive_folder }}"
+                 placeholder="https://drive.google.com/drive/folders/..." style="max-width:420px;width:100%;">
+          <div class="help">{{ _("Paste the shared folder link (or just its ID). The folder must be on a Shared Drive and shared with the service account below — service accounts have no storage of their own on a personal My Drive.") }}</div>
+        </div>
+        <div class="actions-row"><button type="submit">{{ _('Save settings') }}</button></div>
+      </form>
+
+      <dl class="info" style="margin-top:14px;">
+        <dt>{{ _('Service account key') }}</dt>
+        <dd><span class="pill {{ 'yes' if info.drive_sa_found else 'no' }}">{{ _('installed') if info.drive_sa_found else _('not installed') }}</span></dd>
+        {% if info.drive_sa_email %}
+        <dt>{{ _('Service account email') }}</dt>
+        <dd>{{ info.drive_sa_email }}</dd>
+        {% endif %}
+      </dl>
+      {% if info.drive_sa_email %}
+      <p class="desc">{{ _('Share your Drive folder with this address (Editor access).') }}</p>
+      {% endif %}
+
+      <div class="maint">
+        <div>{{ _('Upload pending videos to Drive') }}
+          <small>{{ _n('{n} video stored locally, not yet on Drive', '{n} videos stored locally, not yet on Drive', info.drive_pending) }}</small></div>
+        <form method="post" action="{{ url_for('settings_drive_sync') }}">
+          <button class="retry" type="submit" {{ 'disabled' if not info.drive_sa_found or not s.drive_folder or not info.drive_pending }}>{{ _('Upload now') }}</button>
+        </form>
+      </div>
+    </div>
 
     <div class="card">
       <h2>{{ _('Maintenance') }}</h2>

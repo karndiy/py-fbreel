@@ -295,6 +295,148 @@ def test_delete_removes_thumbnail(client, monkeypatch):
     assert not os.path.exists(thumb_file)
 
 
+# ---------- Google Drive storage ----------
+def test_drive_folder_id_extracted_from_url(client, monkeypatch):
+    monkeypatch.setattr(appmod.gdrive, "service_account_info", lambda: {"client_email": "svc@example.iam"})
+    r = client.post("/settings/drive",
+                     data={"drive_enabled": "on",
+                           "drive_folder": "https://drive.google.com/drive/folders/ABC123?usp=sharing"},
+                     follow_redirects=True)
+    assert "Settings saved." in r.data.decode()
+    assert appmod.get_settings()["drive_folder"] == "ABC123"
+    assert appmod.get_settings()["drive_enabled"] == "1"
+
+
+def test_drive_enable_without_folder_rejected(client):
+    r = client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": ""}, follow_redirects=True)
+    assert "Enter a Google Drive folder link or ID" in r.data.decode()
+    assert appmod.get_settings()["drive_enabled"] == "0"
+
+
+def test_drive_disable_keeps_folder(client):
+    client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": "ABC123"})
+    client.post("/settings/drive", data={"drive_folder": "ABC123"})  # checkbox omitted = unchecked
+    assert appmod.get_settings() == {**appmod.DEFAULT_SETTINGS, "drive_folder": "ABC123"}
+
+
+def test_drive_sync_requires_configuration(client):
+    r = client.post("/settings/drive-sync", follow_redirects=True)
+    assert "add the service account key file and a folder" in r.data.decode()
+
+
+def test_download_uploads_to_drive_and_frees_local_disk(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    monkeypatch.setattr(appmod.gdrive, "is_configured", lambda folder_id: True)
+    monkeypatch.setattr(appmod.gdrive, "upload_file",
+                         lambda path, name, folder_id: {"id": "drv1", "webViewLink": "https://drive/drv1"})
+    client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": "ABC123"})
+
+    client.post("/download", data={"url": URL})
+
+    row = rows()[0]
+    assert row["drive_file_id"] == "drv1" and row["drive_link"] == "https://drive/drv1"
+    assert not os.path.exists(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4"))
+
+
+def test_drive_upload_failure_keeps_local_file(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    monkeypatch.setattr(appmod.gdrive, "is_configured", lambda folder_id: True)
+
+    def boom(path, name, folder_id):
+        raise appmod.gdrive.DriveError("quota exceeded")
+    monkeypatch.setattr(appmod.gdrive, "upload_file", boom)
+    client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": "ABC123"})
+
+    client.post("/download", data={"url": URL})
+
+    row = rows()[0]
+    assert row["status"] == "success" and row["drive_file_id"] is None
+    assert os.path.exists(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4"))
+
+
+class FakeDriveResponse:
+    """Stand-in for a `requests` streaming response, as gdrive.media_response() returns."""
+
+    def __init__(self, body: bytes, status_code=200, headers=None):
+        self.body = body
+        self.status_code = status_code
+        self.headers = headers or {"Content-Type": "video/mp4", "Content-Length": str(len(body))}
+        self.closed = False
+
+    def iter_content(self, chunk_size):
+        yield self.body
+
+    def close(self):
+        self.closed = True
+
+
+def test_stream_proxies_from_drive_when_local_file_is_gone(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    monkeypatch.setattr(appmod.gdrive, "is_configured", lambda folder_id: True)
+    monkeypatch.setattr(appmod.gdrive, "upload_file",
+                         lambda path, name, folder_id: {"id": "drv1", "webViewLink": "https://drive/drv1"})
+    client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": "ABC123"})
+    client.post("/download", data={"url": URL})  # uploaded to Drive, local copy removed
+
+    fake = FakeDriveResponse(b"drive-bytes")
+    monkeypatch.setattr(appmod.gdrive, "media_response", lambda file_id, range_header: fake)
+    r = client.get("/stream/1")
+    assert r.status_code == 200 and r.data == b"drive-bytes"
+    assert fake.closed
+
+
+def test_file_download_proxies_from_drive_with_attachment_header(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    monkeypatch.setattr(appmod.gdrive, "is_configured", lambda folder_id: True)
+    monkeypatch.setattr(appmod.gdrive, "upload_file",
+                         lambda path, name, folder_id: {"id": "drv1", "webViewLink": "https://drive/drv1"})
+    client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": "ABC123"})
+    client.post("/download", data={"url": URL})
+
+    fake = FakeDriveResponse(b"drive-bytes")
+    monkeypatch.setattr(appmod.gdrive, "media_response", lambda file_id, range_header: fake)
+    r = client.get("/file/1")
+    assert r.data == b"drive-bytes"
+    assert 'attachment; filename="1703420091390637.mp4"' in r.headers["Content-Disposition"]
+
+
+def test_stream_missing_everywhere_is_404(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})
+    os.remove(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4"))
+    assert client.get("/stream/1").status_code == 404  # no drive_file_id either
+
+
+def test_delete_also_deletes_drive_file(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    monkeypatch.setattr(appmod.gdrive, "is_configured", lambda folder_id: True)
+    monkeypatch.setattr(appmod.gdrive, "upload_file",
+                         lambda path, name, folder_id: {"id": "drv1", "webViewLink": "https://drive/drv1"})
+    client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": "ABC123"})
+    client.post("/download", data={"url": URL})
+
+    deleted = []
+    monkeypatch.setattr(appmod.gdrive, "delete_file", lambda file_id: deleted.append(file_id))
+    client.post("/delete/1")
+    assert deleted == ["drv1"]
+
+
+def test_drive_sync_uploads_pending_local_videos(client, monkeypatch):
+    monkeypatch.setattr(appmod, "download_reel", fake_download(appmod.DOWNLOAD_DIR))
+    client.post("/download", data={"url": URL})  # downloaded locally, Drive not yet enabled
+
+    monkeypatch.setattr(appmod.gdrive, "is_configured", lambda folder_id: True)
+    monkeypatch.setattr(appmod.gdrive, "upload_file",
+                         lambda path, name, folder_id: {"id": "drv2", "webViewLink": "https://drive/drv2"})
+    client.post("/settings/drive", data={"drive_enabled": "on", "drive_folder": "ABC123"})
+
+    r = client.post("/settings/drive-sync", follow_redirects=True)
+    assert "Uploaded 1 video to Google Drive." in r.data.decode()
+    row = rows()[0]
+    assert row["drive_file_id"] == "drv2"
+    assert not os.path.exists(os.path.join(appmod.DOWNLOAD_DIR, "1703420091390637.mp4"))
+
+
 # ---------- Settings ----------
 def test_settings_page_defaults(client):
     html = client.get("/settings").data.decode()
@@ -309,7 +451,7 @@ def test_settings_save_and_apply(client):
     html = r.data.decode()
     assert "Settings saved." in html
     assert 'id="par4" value="4" checked' in html and '<option value="720" selected' in html
-    assert appmod.get_settings() == {"max_parallel": "4", "quality": "720"}
+    assert appmod.get_settings() == {**appmod.DEFAULT_SETTINGS, "max_parallel": "4", "quality": "720"}
     assert appmod.JOB_SLOTS.limit == 4
     assert "4 at a time" in client.get("/").data.decode()
     # persisted: re-init (like a server restart) keeps them
@@ -326,6 +468,33 @@ def test_settings_invalid(client, data):
     r = client.post("/settings", data=data, follow_redirects=True)
     assert b"Invalid settings." in r.data
     assert appmod.get_settings() == appmod.DEFAULT_SETTINGS
+
+
+# ---------- Branding (app name) ----------
+def test_default_site_name_everywhere(client):
+    assert appmod.get_settings()["site_name"] == "Reel Downloader"
+    home = client.get("/").data.decode()
+    assert "Reel Downloader</title>" in home
+    assert '<div class="brand"><span class="logo">▶</span> Reel Downloader</div>' in home
+    assert "<strong>Reel Downloader</strong>" in home
+
+
+def test_rename_site_name_propagates(client):
+    r = client.post("/settings/branding", data={"site_name": "My Reels"}, follow_redirects=True)
+    assert "Settings saved." in r.data.decode()
+    assert appmod.get_settings()["site_name"] == "My Reels"
+
+    home = client.get("/").data.decode()
+    assert "My Reels" in home and "Reel Downloader" not in home
+    manual = client.get("/manual").data.decode()
+    assert "My Reels saves Facebook reels" in manual
+
+
+def test_site_name_blank_rejected(client):
+    client.post("/settings/branding", data={"site_name": "My Reels"})
+    r = client.post("/settings/branding", data={"site_name": "   "}, follow_redirects=True)
+    assert "Invalid settings." in r.data.decode()
+    assert appmod.get_settings()["site_name"] == "My Reels"  # unchanged
 
 
 def test_quality_used_by_downloader(client, monkeypatch):
@@ -583,16 +752,16 @@ def test_upload_list_formats(client, monkeypatch, payload):
 
 def test_upload_list_mixed(client, monkeypatch):
     monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
-    payload = {"urls": ["https://www.facebook.com/reel/1", " https://www.facebook.com/reel/1 ", "https://youtube.com/x",
+    payload = {"urls": ["https://www.facebook.com/reel/1", " https://www.facebook.com/reel/1 ", "https://vimeo.com/x",
                         42, None, "", {"title": "no url"}, "https://fb.watch/9/"]}
     html = upload(client, payload).data.decode()
     assert "Loaded 3 URLs from list_for_download.json (4 unreadable entries ignored)." in html
-    assert "Started 2 downloads." in html and "Skipped 1 invalid URL: https://youtube.com/x" in html
+    assert "Started 2 downloads." in html and "Skipped 1 invalid URL: https://vimeo.com/x" in html
     assert len(rows()) == 2
 
 
 def test_upload_single_url_list_uses_bulk_messages(client):
-    html = upload(client, ["https://youtube.com/x"]).data.decode()
+    html = upload(client, ["https://vimeo.com/x"]).data.decode()
     assert "Skipped 1 invalid URL" in html and rows() == []
 
 
@@ -773,6 +942,104 @@ def test_page_reels_http_error_surfaces_in_response(client, monkeypatch):
     assert rows() == []
 
 
+# ---------- Find videos from a YouTube Channel/Playlist ----------
+def fake_ytdl_entries(entries):
+    """A yt_dlp.YoutubeDL stand-in whose extract_info returns a canned flat-playlist result."""
+    class FakeYDL:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return {"entries": entries}
+    return lambda opts: FakeYDL()
+
+
+def test_find_channel_videos_dedupes_and_builds_urls(monkeypatch):
+    entries = [{"id": "a"}, {"id": "b"}, {"id": "a"}, None, {"title": "no id"}]
+    monkeypatch.setattr(appmod.yt_dlp, "YoutubeDL", fake_ytdl_entries(entries))
+    assert appmod.find_channel_videos("https://www.youtube.com/@someone/videos") == [
+        "https://www.youtube.com/watch?v=a", "https://www.youtube.com/watch?v=b",
+    ]
+
+
+def test_find_channel_videos_single_video_url(monkeypatch):
+    class FakeYDL:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return {"id": "onlyone"}  # no "entries": yt-dlp resolved a single video, not a playlist
+    monkeypatch.setattr(appmod.yt_dlp, "YoutubeDL", lambda opts: FakeYDL())
+    assert appmod.find_channel_videos("https://www.youtube.com/watch?v=onlyone") == [
+        "https://www.youtube.com/watch?v=onlyone",
+    ]
+
+
+def post_channel_videos(client, channel_url):
+    return client.post("/api/channel-videos", json={"channel_url": channel_url})
+
+
+def test_channel_videos_invalid_url(client, monkeypatch):
+    def boom(_url):
+        raise AssertionError("should not look up an invalid channel URL")
+    monkeypatch.setattr(appmod, "find_channel_videos", boom)
+    for bad in ("", "https://vimeo.com/channel/x", "not a url"):
+        r = post_channel_videos(client, bad)
+        assert r.status_code == 400 and "Please enter a valid YouTube channel or playlist URL" in r.get_json()["error"]
+    assert rows() == []
+
+
+def test_channel_videos_found_returns_urls(client, monkeypatch):
+    urls = [f"https://www.youtube.com/watch?v={i}" for i in ("a", "b", "c")]
+    monkeypatch.setattr(appmod, "find_channel_videos", lambda channel_url: urls)
+    r = post_channel_videos(client, "https://www.youtube.com/@somechannel")
+    assert r.status_code == 200 and r.get_json() == {"urls": urls}
+    assert rows() == []  # nothing queued yet: the client lets the user pick, then posts to /download
+
+
+def test_channel_videos_none_found(client, monkeypatch):
+    monkeypatch.setattr(appmod, "find_channel_videos", lambda channel_url: [])
+    r = post_channel_videos(client, "https://www.youtube.com/@somechannel")
+    data = r.get_json()
+    assert r.status_code == 200 and data["urls"] == [] and "No videos found" in data["message"]
+
+
+def test_channel_videos_download_error(client, monkeypatch):
+    def boom(_url):
+        raise appmod.yt_dlp.utils.DownloadError("ERROR: [youtube:tab] nope: Channel does not exist.")
+    monkeypatch.setattr(appmod, "find_channel_videos", boom)
+    r = post_channel_videos(client, "https://www.youtube.com/@doesnotexist")
+    assert r.status_code == 502
+    error = r.get_json()["error"]
+    assert "Channel does not exist." in error and not error.startswith("ERROR:")
+
+
+def test_channel_videos_generic_error(client, monkeypatch):
+    def boom(_url):
+        raise TimeoutError("network is unreachable")
+    monkeypatch.setattr(appmod, "find_channel_videos", boom)
+    r = post_channel_videos(client, "https://www.youtube.com/@somechannel")
+    assert r.status_code == 502 and "may be private or unavailable" in r.get_json()["error"]
+    assert rows() == []
+
+
+def test_channel_videos_requires_json(client):
+    r = client.post("/api/channel-videos", data={"channel_url": "https://www.youtube.com/@somechannel"})
+    assert r.status_code == 415
+
+
+def test_index_has_channel_finder_form(client):
+    html = client.get("/").data.decode()
+    assert 'id="channel-form"' in html and 'name="channel_url"' in html
+    assert 'id="channel-preview"' in html and 'id="channel-select-all"' in html
+
+
 # ---------- Docker support ----------
 def test_healthz(client):
     r = client.get("/healthz")
@@ -796,19 +1063,19 @@ def test_index_empty(client):
     assert b"No downloads yet" in r.data
 
 
-@pytest.mark.parametrize("bad", ["notaurl", "https://youtube.com/watch?v=x", "https://evil.com/facebook.com/reel/1",
-                                 "javascript:alert(1)"])
+@pytest.mark.parametrize("bad", ["notaurl", "https://vimeo.com/watch?v=x", "https://evil.com/facebook.com/reel/1",
+                                 "https://evil.com/youtube.com/watch?v=1", "javascript:alert(1)"])
 def test_rejects_invalid_url(client, bad):
     for field in ("url", "urls"):
         r = client.post("/download", data={field: bad}, follow_redirects=True)
-        assert b"Please enter a valid Facebook URL" in r.data
+        assert b"Please enter a valid Facebook or YouTube URL" in r.data
     assert rows() == []
 
 
 @pytest.mark.parametrize("empty", ["", "   ", "\n\n , "])
 def test_rejects_empty(client, empty):
     r = client.post("/download", data={"urls": empty}, follow_redirects=True)
-    assert b"at least one Facebook URL" in r.data and rows() == []
+    assert b"at least one Facebook or YouTube URL" in r.data and rows() == []
 
 
 # ---------- Bulk ----------
@@ -844,14 +1111,32 @@ def test_bulk_mixed_invalid_duplicate_and_busy(client, monkeypatch):
     monkeypatch.setattr(appmod, "download_reel", multi_fake_download(appmod.DOWNLOAD_DIR))
     insert_downloading("https://www.facebook.com/reel/9")  # already running
     text = ("https://www.facebook.com/reel/1, https://www.facebook.com/reel/1 "   # duplicate in batch
-            "https://youtube.com/x notaurl https://www.facebook.com/reel/9 https://fb.watch/2/")
+            "https://vimeo.com/x notaurl https://www.facebook.com/reel/9 https://fb.watch/2/")
     html = client.post("/download", data={"urls": text}, follow_redirects=True).data.decode()
     assert "Started 2 downloads." in html
     assert "Skipped 1 already downloading: https://www.facebook.com/reel/9" in html
-    assert "Skipped 2 invalid URLs: https://youtube.com/x, notaurl" in html
+    assert "Skipped 2 invalid URLs: https://vimeo.com/x, notaurl" in html
     urls = [x["url"] for x in rows()]
     assert urls.count("https://www.facebook.com/reel/1") == 1 and "https://fb.watch/2/" in urls
     assert len(urls) == 3  # running 9 + two new
+
+
+@pytest.mark.parametrize("good", [
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtu.be/dQw4w9WgXcQ",
+    "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+])
+def test_accepts_youtube_url(client, monkeypatch, good):
+    def fake(url, progress_hook=None):
+        path = os.path.join(appmod.DOWNLOAD_DIR, "dQw4w9WgXcQ.mp4")  # a real id, not derived from the raw URL
+        with open(path, "wb") as f:
+            f.write(b"\x00" * 100)
+        return {"video_id": "dQw4w9WgXcQ", "title": "YouTube Test", "path": path}
+    monkeypatch.setattr(appmod, "download_reel", fake)
+    html = client.post("/download", data={"url": good}, follow_redirects=True).data.decode()
+    assert "Started 1 download." in html
+    assert [r["url"] for r in rows()] == [good]
 
 
 def test_bulk_all_invalid(client):
@@ -1027,7 +1312,7 @@ def test_title_html_escaped(client, monkeypatch):
     ("89K views · 1.1K reactions | Cool reel | Page", "Cool reel | Page"),
     ("1,234 views · 5 reactions | Hi", "Hi"),
     ("Plain title", "Plain title"),
-    ("", "Facebook Reel"),
+    ("", "Video"),
 ])
 def test_clean_title(raw, expected):
     assert appmod.clean_title(raw) == expected

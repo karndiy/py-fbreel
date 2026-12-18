@@ -85,7 +85,7 @@ def get_stats() -> dict:
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
                                          openWorldHint=True))
 def download_reels(urls: list[str]) -> dict:
-    """Start downloading Facebook reels/videos (facebook.com or fb.watch URLs, up to 500).
+    """Start downloading Facebook or YouTube videos (facebook.com, fb.watch, youtube.com or youtu.be URLs, up to 500).
 
     Downloads run in the background. Returns the new download ids plus URLs skipped because they are
     already downloading ("busy") or are not Facebook URLs ("invalid"). Poll get_download for progress.

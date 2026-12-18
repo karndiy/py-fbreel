@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ (v.title or _('Play'))[:60] }} · Reel Downloader{% endblock %}
+{% block title %}{{ (v.title or _('Play'))[:60] }} · {{ site_name }}{% endblock %}
 
 {% block styles %}
     .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
@@ -32,9 +32,9 @@
         <video id="player" src="{{ url_for('stream', item_id=v.id) }}" poster="{{ url_for('thumb', item_id=v.id) }}"
                controls autoplay playsinline></video>
       </div>
-      <div class="title">{{ v.title or _('Facebook Reel') }}</div>
+      <div class="title">{{ v.title or _('Video') }}</div>
       <div class="muted">{{ v.filesize | filesize }} · {{ _('Downloaded {date}', date=v.created_at) }} ·
-        <a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">{{ _('Original on Facebook') }} ↗</a></div>
+        <a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">{{ _('Original on {platform}', platform=(v.url | platform)) }} ↗</a></div>
 
       <div class="controls">
         <a class="btn" href="{{ url_for('videos', **filters) }}">← {{ _('Back to videos') }}</a>
@@ -68,7 +68,7 @@
           <img src="{{ url_for('thumb', item_id=o.id) }}" alt="" loading="lazy"
                data-video="{{ url_for('stream', item_id=o.id) }}#t=1" onerror="thumbFallback(this)">
           <div>
-            <div class="t">{{ o.title or _('Facebook Reel') }}</div>
+            <div class="t">{{ o.title or _('Video') }}</div>
             <div class="muted">{{ o.filesize | filesize }}</div>
           </div>
         </a>

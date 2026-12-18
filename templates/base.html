@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Reel Downloader{% endblock %}</title>
+  <title>{% block title %}{{ site_name }}{% endblock %}</title>
   <script>
     // Apply saved theme before first paint (no flash)
     document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';
@@ -107,7 +107,7 @@
 </head>
 <body>
   <aside class="sidebar" id="sidebar">
-    <div class="brand"><span class="logo">▶</span> Reel Downloader</div>
+    <div class="brand"><span class="logo">▶</span> {{ site_name }}</div>
     <nav class="nav">
       <a href="{{ url_for('dashboard') }}" class="{{ 'active' if active == 'dashboard' }}">📊 {{ _('Dashboard') }}</a>
       <a href="{{ url_for('index') }}" class="{{ 'active' if active == 'download' }}">⬇️ {{ _('Download') }}</a>
@@ -139,7 +139,7 @@
 
   <div class="topbar">
     <button type="button" aria-label="{{ _('Menu') }}" onclick="document.body.classList.toggle('nav-open')">☰</button>
-    <strong>Reel Downloader</strong>
+    <strong>{{ site_name }}</strong>
   </div>
 
   <main>

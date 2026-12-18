@@ -5,6 +5,7 @@
         <li><a href="#start">Getting started</a></li>
         <li><a href="#download">Download reels</a></li>
         <li><a href="#find-page">Find reels from a Page</a></li>
+        <li><a href="#find-channel">Find videos from a Channel/Playlist</a></li>
         <li><a href="#upload">Upload a list</a></li>
         <li><a href="#queue">Queue &amp; cancel</a></li>
         <li><a href="#history">History, retry &amp; delete</a></li>
@@ -21,7 +22,7 @@
     <div class="doc">
       <section id="start" class="card">
         <h2>1. Getting started</h2>
-        <p>Reel Downloader saves Facebook reels and videos to this computer so you can watch them offline.
+        <p>{{ site_name }} saves Facebook reels and YouTube videos to this computer so you can watch them offline.
           The left menu has every page:</p>
         <ul>
           <li><strong>📊 Dashboard</strong>: totals, disk use, recent videos and problems at a glance.</li>
@@ -38,8 +39,8 @@
       <section id="download" class="card">
         <h2>2. Download reels</h2>
         <ol>
-          <li>Copy a reel's link from Facebook (<em>Share → Copy link</em>). Links from <code>facebook.com</code> and
-            <code>fb.watch</code> work.</li>
+          <li>Copy a reel's link from Facebook (<em>Share → Copy link</em>), or a video's link from YouTube. Links from
+            <code>facebook.com</code>, <code>fb.watch</code>, <code>youtube.com</code> and <code>youtu.be</code> all work.</li>
           <li>Open <a href="{{ url_for('index') }}">Download</a> and paste it into the box.</li>
           <li>Press <kbd>Enter</kbd> or click <strong>Download</strong>.</li>
         </ol>
@@ -65,21 +66,39 @@
           some pages answer with a login wall or an error instead — in that case, add reels individually.</p>
       </section>
 
+      <section id="find-channel" class="card">
+        <h2>4. Find videos from a Channel/Playlist</h2>
+        <p>The same idea, for YouTube: point the app at a whole channel or playlist instead of copying links one by one.</p>
+        <ol>
+          <li>Open <a href="{{ url_for('index') }}">Download</a> and paste a channel or playlist link (e.g.
+            <code>youtube.com/@yourchannel</code>) into <strong>Find videos from a YouTube Channel/Playlist</strong>,
+            then click <strong>Find videos</strong>.</li>
+          <li>Every video in it (up to {{ max_list }}) appears in a list, each with a checkbox (all ticked by
+            default — untick any you don't want, or use <strong>Select all</strong>).</li>
+          <li>Click <strong>Download</strong> to queue the ones you picked. They go through the same download flow
+            as pasted links.</li>
+        </ol>
+        <p class="tip">Unlike the Facebook Page finder, this doesn't scrape anything — yt-dlp lists YouTube channels
+          and playlists natively, so it's reliable. If a channel or playlist is private, doesn't exist, or can't be
+          read for some other reason, you'll see yt-dlp's own error message explaining why.</p>
+      </section>
+
       <section id="upload" class="card">
-        <h2>4. Upload a list</h2>
+        <h2>5. Upload a list</h2>
         <p>For many links (up to {{ max_list }}), put them in a JSON file and drop it on the <strong>Upload list</strong>
           area of the Download page, or click it to choose the file. You see a preview first; click <strong>Start</strong>
           to begin. <a href="{{ url_for('list_template') }}">Download a sample file</a> to see the format:</p>
         <pre>{"urls": [
   "https://www.facebook.com/reel/123...",
-  "https://fb.watch/abc..."
+  "https://fb.watch/abc...",
+  "https://www.youtube.com/watch?v=abc..."
 ]}</pre>
         <p>A plain list <code>["https://...", "https://..."]</code> also works, and so do items like
           <code>{"url": "https://..."}</code>.</p>
       </section>
 
       <section id="queue" class="card">
-        <h2>5. Queue &amp; cancel</h2>
+        <h2>6. Queue &amp; cancel</h2>
         <p>Only {{ max_parallel }} download{{ 's' if max_parallel != 1 }} run at the same time (change this in Settings);
           the rest wait in line. The <a href="{{ url_for('queue') }}">Queue</a> page shows each one's position and live
           progress: percent, size, speed and time left. The number next to <em>Queue</em> in the menu is how many are active.</p>
@@ -89,7 +108,7 @@
       </section>
 
       <section id="history" class="card">
-        <h2>6. History, retry &amp; delete</h2>
+        <h2>7. History, retry &amp; delete</h2>
         <p>The <strong>History</strong> table on the Download page lists every download, newest first, 25 per page.
           Use the search box (title, link or video ID) and the status menu to find one; use <strong>← Newer</strong> and
           <strong>Older →</strong> to move between pages.</p>
@@ -102,7 +121,7 @@
       </section>
 
       <section id="videos" class="card">
-        <h2>7. Videos &amp; player</h2>
+        <h2>8. Videos &amp; player</h2>
         <p><a href="{{ url_for('videos') }}">Videos</a> shows every finished download as a thumbnail. Search by title,
           link or ID, filter by date (today, 7 days, 30 days) and sort by newest, oldest, size or title.</p>
         <p>Click a video to play it. The playlist on the right follows your current search and filters.
@@ -112,14 +131,14 @@
       </section>
 
       <section id="dashboard" class="card">
-        <h2>8. Dashboard</h2>
+        <h2>9. Dashboard</h2>
         <p>The <a href="{{ url_for('dashboard') }}">Dashboard</a> sums everything up: number of videos, active and failed
           downloads, total history, disk space used and free, and your quality setting. Click a tile to open the matching
           page. It also shows your latest videos and recent problems, which you can retry straight from there.</p>
       </section>
 
       <section id="ai" class="card">
-        <h2>9. AI / MCP</h2>
+        <h2>10. AI / MCP</h2>
         <p>You can let an AI assistant use the downloader through MCP (Model Context Protocol). The AI can search your
           downloads, give you file paths, and start, retry or cancel downloads when you ask it to.</p>
         <ol>
@@ -131,7 +150,7 @@
       </section>
 
       <section id="settings" class="card">
-        <h2>10. Settings</h2>
+        <h2>11. Settings</h2>
         <ul>
           <li><strong>Parallel downloads</strong> (1–5): how many run at the same time. Takes effect immediately.</li>
           <li><strong>Video quality</strong>: best available, or a limit of 1080p, 720p or 480p for smaller files.
@@ -143,14 +162,14 @@
       </section>
 
       <section id="themes" class="card">
-        <h2>11. Themes &amp; language</h2>
+        <h2>12. Themes &amp; language</h2>
         <p>Pick a language (<strong>English</strong>, <strong>ไทย</strong> or <strong>中文</strong>) and a theme
           (<strong>☀️ Light</strong>, <strong>🍂 Warm</strong> or <strong>🌙 Dark</strong>) at the bottom of the menu.
           Your choices are remembered in this browser. On a phone, open the menu with the <strong>☰</strong> button.</p>
       </section>
 
       <section id="docker" class="card">
-        <h2>12. Docker</h2>
+        <h2>13. Docker</h2>
         <p>To run the app in Docker instead of Python:</p>
         <pre>docker compose up -d</pre>
         <p>Then open <code>http://localhost:5000</code>. Videos and the database are kept in the <code>reel-data</code>
@@ -159,7 +178,7 @@
       </section>
 
       <section id="trouble" class="card">
-        <h2>13. Troubleshooting</h2>
+        <h2>14. Troubleshooting</h2>
         <dl class="trouble">
           <dt>A download fails</dt>
           <dd>Facebook changes often, so first update the downloader engine with <code>pip install -U yt-dlp</code>,

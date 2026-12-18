@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ _('Download') }} · Reel Downloader{% endblock %}
+{% block title %}{{ _('Download') }} · {{ site_name }}{% endblock %}
 
 {% block styles %}
     form.dl { display: flex; gap: 8px; align-items: flex-start; }
@@ -50,8 +50,8 @@
 
   <div class="card" style="margin-bottom:16px">
     <form class="dl" id="dl-form" method="post" action="{{ url_for('download') }}">
-      <textarea name="urls" id="urls" rows="1" required aria-label="{{ _('Facebook URLs') }}"
-                placeholder="{{ _('Paste one or more Facebook reel URLs (one per line)') }}"></textarea>
+      <textarea name="urls" id="urls" rows="1" required aria-label="{{ _('Facebook or YouTube URLs') }}"
+                placeholder="{{ _('Paste one or more Facebook or YouTube URLs (one per line)') }}"></textarea>
       <button type="submit" id="dl-btn">{{ _('Download') }}</button>
     </form>
     <div class="hint">
@@ -100,6 +100,29 @@
         </span>
       </div>
       <ul id="page-list"></ul>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <h2 style="margin-top:0">{{ _('Find videos from a YouTube Channel/Playlist') }}</h2>
+    <form class="page" id="channel-form">
+      <input type="url" name="channel_url" id="channel_url" required aria-label="{{ _('YouTube Channel or Playlist URL') }}"
+             placeholder="{{ _('Paste a YouTube channel or playlist link, e.g. youtube.com/@yourchannel') }}">
+      <button type="submit" id="channel-btn">{{ _('Find videos') }}</button>
+    </form>
+    <div class="hint">
+      <span>{{ _('Lists every video in the channel or playlist (up to {max}) so you can pick which ones to download.', max=max_list) }}</span>
+    </div>
+    <div class="preview" id="channel-preview" hidden>
+      <div class="preview-head">
+        <label class="select-all"><input type="checkbox" id="channel-select-all" aria-label="{{ _('Select all') }}">{{ _('Select all') }}</label>
+        <span id="channel-summary"></span>
+        <span class="preview-actions">
+          <button type="button" class="del" id="channel-clear">{{ _('Clear') }}</button>
+          <button type="button" id="channel-dl-btn" disabled>{{ _('Download') }}</button>
+        </span>
+      </div>
+      <ul id="channel-list"></ul>
     </div>
   </div>
 
@@ -220,30 +243,29 @@
       ready1: {{ _('{n} URL ready') | tojson }}, readyN: {{ _('{n} URLs ready') | tojson }},
       invalid: {{ _('{n} invalid') | tojson }}, download: {{ _('Download') | tojson }},
       downloadN: {{ _('Download {n}') | tojson }}, starting: {{ _('Starting...') | tojson }},
-      fb1: {{ _('{name}: {n} Facebook URL') | tojson }}, fbN: {{ _('{name}: {n} Facebook URLs') | tojson }},
+      valid1: {{ _('{name}: {n} valid URL') | tojson }}, validN: {{ _('{name}: {n} valid URLs') | tojson }},
       skipped: {{ _('{n} invalid (skipped)') | tojson }}, tooMany: {{ _('too many (max {max})') | tojson }},
       more: {{ _('… and {n} more') | tojson }}, start: {{ _('Start') | tojson }},
       start1: {{ _('Start {n} download') | tojson }}, startN: {{ _('Start {n} downloads') | tojson }},
       notJson: {{ _('not valid JSON') | tojson }},
       badFormat: {{ _('expected a list of URLs or an object with a "urls" list') | tojson }},
       searching: {{ _('Searching...') | tojson }},
-      findReels: {{ _('Find reels') | tojson }},
       searchFailed: {{ _('Search failed. Check your connection and try again.') | tojson }},
     };
     const fmt = (s, v) => s.replace(/\{(\w+)\}/g, (m, k) => k in v ? v[k] : m);
+    const SUPPORTED_URL = /^https?:\/\/(www\.|m\.|web\.|music\.)?(facebook\.com|fb\.watch|youtube\.com|youtu\.be)\//i;
 
     // ---- Bulk URL box ----
     (() => {
       const form = document.getElementById('dl-form'), ta = document.getElementById('urls');
       const btn = document.getElementById('dl-btn'), cnt = document.getElementById('url-count');
-      const FB = /^https?:\/\/(www\.|m\.|web\.)?(facebook\.com|fb\.watch)\//i;
       const parse = () => [...new Set(ta.value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean))];
 
       const update = () => {
         // auto-grow
         ta.style.height = 'auto';
         ta.style.height = Math.min(ta.scrollHeight + 2, 320) + 'px';
-        const urls = parse(), bad = urls.filter(u => !FB.test(u)).length, good = urls.length - bad;
+        const urls = parse(), bad = urls.filter(u => !SUPPORTED_URL.test(u)).length, good = urls.length - bad;
         cnt.textContent = urls.length ? fmt(good === 1 ? T.ready1 : T.readyN, {n: good}) + (bad ? ' · ' + fmt(T.invalid, {n: bad}) : '') : '';
         cnt.classList.toggle('bad', bad > 0);
         btn.textContent = good > 1 ? fmt(T.downloadN, {n: good}) : T.download;
@@ -256,14 +278,16 @@
       update();
     })();
 
-    // ---- Find reels from a Page ----
-    (() => {
-      const form = document.getElementById('page-form'), btn = document.getElementById('page-btn');
-      const input = document.getElementById('page_url');
-      const preview = document.getElementById('page-preview'), list = document.getElementById('page-list');
-      const summary = document.getElementById('page-summary'), selectAll = document.getElementById('page-select-all');
-      const dlBtn = document.getElementById('page-dl-btn');
+    // ---- Find reels/videos from a Facebook Page or YouTube Channel/Playlist ----
+    // Same pattern for both: fetch the list, let the user tick which ones, hand picks to the paste-box flow.
+    function setupFinder({formId, inputId, btnId, previewId, listId, summaryId, selectAllId, clearId, dlBtnId, endpoint, bodyKey}) {
+      const form = document.getElementById(formId), btn = document.getElementById(btnId);
+      const input = document.getElementById(inputId);
+      const preview = document.getElementById(previewId), list = document.getElementById(listId);
+      const summary = document.getElementById(summaryId), selectAll = document.getElementById(selectAllId);
+      const dlBtn = document.getElementById(dlBtnId);
       const dlForm = document.getElementById('dl-form'), urlsBox = document.getElementById('urls');
+      const findLabel = btn.textContent;
 
       const message = (text, isError) => {
         list.innerHTML = ''; summary.textContent = '';
@@ -302,9 +326,9 @@
         e.preventDefault();
         btn.disabled = true; btn.textContent = T.searching;
         try {
-          const res = await fetch({{ url_for('api_page_reels') | tojson }}, {
+          const res = await fetch(endpoint, {
             method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({page_url: input.value.trim()}),
+            body: JSON.stringify({[bodyKey]: input.value.trim()}),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || data.error) message(data.error || T.searchFailed, true);
@@ -313,7 +337,7 @@
         } catch (err) {
           message(T.searchFailed, true);
         } finally {
-          btn.disabled = false; btn.textContent = T.findReels;
+          btn.disabled = false; btn.textContent = findLabel;
         }
       });
 
@@ -322,7 +346,7 @@
         updateSummary();
       });
 
-      document.getElementById('page-clear').addEventListener('click', () => {
+      document.getElementById(clearId).addEventListener('click', () => {
         preview.hidden = true; list.innerHTML = ''; selectAll.checked = false;
       });
 
@@ -332,11 +356,22 @@
         urlsBox.value = chosen.join('\n');
         dlForm.requestSubmit();
       });
-    })();
+    }
+
+    setupFinder({
+      formId: 'page-form', inputId: 'page_url', btnId: 'page-btn', previewId: 'page-preview', listId: 'page-list',
+      summaryId: 'page-summary', selectAllId: 'page-select-all', clearId: 'page-clear', dlBtnId: 'page-dl-btn',
+      endpoint: {{ url_for('api_page_reels') | tojson }}, bodyKey: 'page_url',
+    });
+
+    setupFinder({
+      formId: 'channel-form', inputId: 'channel_url', btnId: 'channel-btn', previewId: 'channel-preview', listId: 'channel-list',
+      summaryId: 'channel-summary', selectAllId: 'channel-select-all', clearId: 'channel-clear', dlBtnId: 'channel-dl-btn',
+      endpoint: {{ url_for('api_channel_videos') | tojson }}, bodyKey: 'channel_url',
+    });
 
     // ---- Upload list (JSON) ----
     (() => {
-      const FB = /^https?:\/\/(www\.|m\.|web\.)?(facebook\.com|fb\.watch)\//i;
       const MAX = {{ max_list }};
       const form = document.getElementById('up-form'), input = document.getElementById('up-file');
       const drop = document.getElementById('drop'), preview = document.getElementById('up-preview');
@@ -367,16 +402,16 @@
           preview.hidden = false; list.innerHTML = '';
           try {
             const urls = extract(JSON.parse(reader.result.replace(/^﻿/, '')));
-            const good = urls.filter(u => FB.test(u)).length, bad = urls.length - good;
+            const good = urls.filter(u => SUPPORTED_URL.test(u)).length, bad = urls.length - good;
             summary.innerHTML = '';
-            summary.append(fmt(good === 1 ? T.fb1 : T.fbN, {name: file.name, n: good}) + (bad ? ' · ' + fmt(T.skipped, {n: bad}) : ''));
+            summary.append(fmt(good === 1 ? T.valid1 : T.validN, {name: file.name, n: good}) + (bad ? ' · ' + fmt(T.skipped, {n: bad}) : ''));
             if (urls.length > MAX) {
               const tm = document.createElement('span'); tm.className = 'err';
               tm.textContent = ' — ' + fmt(T.tooMany, {max: MAX}); summary.append(tm);
             }
             urls.slice(0, 200).forEach(u => {
               const li = document.createElement('li');
-              li.textContent = u; if (!FB.test(u)) li.className = 'bad';
+              li.textContent = u; if (!SUPPORTED_URL.test(u)) li.className = 'bad';
               list.append(li);
             });
             if (urls.length > 200) { const li = document.createElement('li'); li.textContent = fmt(T.more, {n: urls.length - 200}); list.append(li); }

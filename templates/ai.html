@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ _('AI / MCP') }} · Reel Downloader{% endblock %}
+{% block title %}{{ _('AI / MCP') }} · {{ site_name }}{% endblock %}
 
 {% block styles %}
     .sections { display: grid; gap: 16px; max-width: 900px; }
@@ -61,7 +61,7 @@
         <tr><td><code>get_stats()</code></td>
             <td>{{ _('Totals per status, disk usage, download folder, settings') }}</td><td>{{ _('No') }}</td></tr>
         <tr><td><code>download_reels(urls)</code></td>
-            <td>{{ _('Start downloading up to 500 Facebook URLs in the background') }}</td><td>{{ _('Yes') }}</td></tr>
+            <td>{{ _('Start downloading up to 500 Facebook or YouTube URLs in the background') }}</td><td>{{ _('Yes') }}</td></tr>
         <tr><td><code>retry_download(download_id)</code></td>
             <td>{{ _('Retry a failed or cancelled download') }}</td><td>{{ _('Yes') }}</td></tr>
         <tr><td><code>cancel_download(download_id)</code></td>

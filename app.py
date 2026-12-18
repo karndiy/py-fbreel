@@ -9,11 +9,12 @@ import threading
 from datetime import datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from flask import Flask, flash, g, jsonify, redirect, render_template, request, send_file, url_for
+from flask import Flask, Response, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 import yt_dlp
 from yt_dlp.networking.common import Request as YDLRequest
 from yt_dlp.networking.exceptions import HTTPError as YDLHTTPError
 
+import gdrive
 from i18n import COOKIE as LANG_COOKIE, LANGS, _, _n, current_lang
 
 
@@ -29,7 +30,13 @@ DOWNLOAD_DIR = os.path.join(DATA_DIR, "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 FB_URL_RE = re.compile(r"^https?://(www\.|m\.|web\.)?(facebook\.com|fb\.watch)/", re.I)
+YT_URL_RE = re.compile(r"^https?://(www\.|m\.|music\.)?(youtube\.com|youtu\.be)/", re.I)
 PAGE_URL_RE = re.compile(r"^https?://(www\.|m\.)?facebook\.com/", re.I)
+
+
+def supported_url(u: str) -> bool:
+    """True for a Facebook or YouTube link the downloader can handle."""
+    return bool(FB_URL_RE.match(u) or YT_URL_RE.match(u))
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-me")
@@ -99,6 +106,9 @@ PARALLEL_RANGE = range(1, 6)
 DEFAULT_SETTINGS = {
     "max_parallel": str(min(max(int(os.environ.get("MAX_PARALLEL", "2")), 1), 5)),
     "quality": "best",
+    "drive_enabled": "0",
+    "drive_folder": "",
+    "site_name": "Reel Downloader",
 }
 
 JOB_SLOTS = JobLimiter(int(DEFAULT_SETTINGS["max_parallel"]))
@@ -136,9 +146,15 @@ def init_db():
                 filesize   INTEGER,
                 status     TEXT NOT NULL,      -- downloading | success | failed
                 error      TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                drive_file_id TEXT,             -- set once the video is uploaded to Google Drive
+                drive_link    TEXT
             )"""
         )
+        existing_cols = {r[1] for r in db.execute("PRAGMA table_info(downloads)")}
+        for col in ("drive_file_id", "drive_link"):
+            if col not in existing_cols:
+                db.execute(f"ALTER TABLE downloads ADD COLUMN {col} TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         # Jobs that were running when the server stopped can never finish.
         db.execute(
@@ -220,7 +236,7 @@ def format_for(quality: str, has_ffmpeg: bool) -> str:
 
 
 def download_reel(url: str, progress_hook=None) -> dict:
-    """Download a Facebook reel with yt-dlp. Returns info dict incl. local filepath."""
+    """Download a Facebook reel or YouTube video with yt-dlp. Returns info dict incl. local filepath."""
     has_ffmpeg = shutil.which("ffmpeg") is not None
     opts = {
         "outtmpl": os.path.join(DOWNLOAD_DIR, "%(id)s.%(ext)s"),
@@ -303,6 +319,23 @@ def find_page_reels(page_url: str) -> list[str]:
     return [f"https://www.facebook.com/reel/{vid}" for vid in ids]
 
 
+def find_channel_videos(channel_url: str) -> list[str]:
+    """Video URLs in a YouTube channel or playlist, via yt-dlp's own listing support (no scraping needed)."""
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
+            "extract_flat": "in_playlist", "playlistend": MAX_LIST}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(channel_url, download=False) or {}
+    entries = info.get("entries")
+    entries = list(entries) if entries is not None else [info]
+    ids = list(dict.fromkeys(e["id"] for e in entries if e and e.get("id")))
+    return [f"https://www.youtube.com/watch?v={vid}" for vid in ids[:MAX_LIST]]
+
+
+def clean_ytdlp_error(exc: Exception) -> str:
+    """yt-dlp's DownloadError messages start with 'ERROR: '; drop that for display to the user."""
+    return re.sub(r"^ERROR:\s*", "", str(exc))[:300]
+
+
 def run_job(item_id: int, url: str):
     """Background worker: wait for a free slot, download, then store the result in SQLite."""
     set_progress(item_id, phase="queued", percent=None)
@@ -340,6 +373,26 @@ def cleanup_partial_files(item_id: int):
                 pass
 
 
+def maybe_upload_to_drive(db, item_id: int, local_path: str, filename: str):
+    """If Drive storage is on, move a just-finished download there and drop the local copy.
+
+    A Drive upload failure never fails the download itself: the file stays on local disk and can
+    be picked up later by the "Upload pending videos" button in Settings.
+    """
+    folder_id = get_setting("drive_folder")
+    if get_setting("drive_enabled") != "1" or not gdrive.is_configured(folder_id):
+        return
+    try:
+        uploaded = gdrive.upload_file(local_path, filename, folder_id)
+    except gdrive.DriveError as exc:
+        print(f"[drive] upload failed for job {item_id}: {exc}", file=sys.stderr)
+        return
+    db.execute("UPDATE downloads SET drive_file_id = ?, drive_link = ? WHERE id = ?",
+               (uploaded.get("id"), uploaded.get("webViewLink"), item_id))
+    if uploaded.get("id") and os.path.exists(local_path):
+        os.remove(local_path)
+
+
 def _run_job(item_id: int, url: str):
     db = connect()
     try:
@@ -354,6 +407,7 @@ def _run_job(item_id: int, url: str):
             " WHERE id = ?",
             (result["video_id"], result["title"][:200], filename, size, item_id),
         )
+        maybe_upload_to_drive(db, item_id, result["path"], filename)
     except Exception as exc:  # noqa: BLE001 - MVP: record any failure
         if item_id in CANCELLED:
             cleanup_partial_files(item_id)  # status was already set to 'cancelled' by the route
@@ -370,9 +424,9 @@ def start_job(item_id: int, url: str):
 
 
 def clean_title(title: str) -> str:
-    """Strip Facebook's '89K views · 1.1K reactions | ' prefix."""
+    """Strip Facebook's '89K views · 1.1K reactions | ' prefix (no-op for other platforms)."""
     title = re.sub(r"^[\d.,]+[KMB]?\s+views?\s*·\s*[\d.,]+[KMB]?\s+reactions?\s*\|\s*", "", title.strip(), flags=re.I)
-    return title.strip() or "Facebook Reel"
+    return title.strip() or "Video"
 
 
 # ---------- Helpers ----------
@@ -499,7 +553,7 @@ def inject_counts():
     queue_count = db.execute("SELECT COUNT(*) FROM downloads WHERE status = 'downloading'").fetchone()[0]
     return {"video_count": count, "queue_count": queue_count, "max_parallel": JOB_SLOTS.limit, "max_batch": MAX_BATCH,
             "max_list": MAX_LIST, "_": _, "_n": _n, "lang": current_lang(), "langs": LANGS,
-            "status_label": STATUS_LABELS}
+            "status_label": STATUS_LABELS, "site_name": get_setting("site_name")}
 
 
 STATUS_LABELS = {"success": N_("success"), "failed": N_("failed"), "downloading": N_("downloading"),
@@ -575,14 +629,36 @@ def play(item_id):
     )
 
 
+def drive_proxy(file_id: str, download_name: str | None = None):
+    """Stream a Drive-stored file through this server, forwarding Range so seeking/downloads work."""
+    try:
+        resp = gdrive.media_response(file_id, request.headers.get("Range"))
+    except gdrive.DriveError:
+        return "Not found", 404
+    headers = {h: resp.headers[h] for h in ("Content-Type", "Content-Length", "Content-Range") if h in resp.headers}
+    headers["Accept-Ranges"] = "bytes"
+    if download_name:
+        headers["Content-Disposition"] = f'attachment; filename="{download_name}"'
+
+    def generate():
+        try:
+            yield from resp.iter_content(chunk_size=262144)
+        finally:
+            resp.close()
+
+    return Response(generate(), status=resp.status_code, headers=headers)
+
+
 @app.get("/stream/<int:item_id>")
 def stream(item_id):
     """Inline video for <video>; supports HTTP Range so seeking works."""
     row = get_db().execute("SELECT * FROM downloads WHERE id = ?", (item_id,)).fetchone()
     path = file_path_for(row)
-    if not path:
-        return "Not found", 404
-    return send_file(path, mimetype="video/mp4", conditional=True)
+    if path:
+        return send_file(path, mimetype="video/mp4", conditional=True)
+    if row and row["drive_file_id"]:
+        return drive_proxy(row["drive_file_id"])
+    return "Not found", 404
 
 
 def parse_urls(text: str) -> list[str]:
@@ -631,8 +707,8 @@ def urls_from_json(data) -> tuple[list[str], int]:
 def queue_urls(urls: list[str]) -> tuple[list[tuple[int, str]], list[str], list[str]]:
     """Validate URLs and start jobs. Returns (jobs [(id, url)], busy urls, invalid urls)."""
     db = get_db()
-    invalid = [u for u in urls if not FB_URL_RE.match(u)]
-    valid = [u for u in urls if FB_URL_RE.match(u)]
+    invalid = [u for u in urls if not supported_url(u)]
+    valid = [u for u in urls if supported_url(u)]
     # Same URL already running: don't start a second job writing to the same file.
     running = {r["url"] for r in db.execute("SELECT url FROM downloads WHERE status = 'downloading'")}
     busy = [u for u in valid if u in running]
@@ -653,7 +729,7 @@ def enqueue_urls(urls: list[str], single_messages: bool = True):
     """Start jobs and flash a summary. Used by the paste box and the list upload."""
     jobs, busy, invalid = queue_urls(urls)
     if single_messages and len(urls) == 1 and invalid:
-        flash(_("Please enter a valid Facebook URL (facebook.com / fb.watch)."), "error")
+        flash(_("Please enter a valid Facebook or YouTube URL (facebook.com, fb.watch, youtube.com or youtu.be)."), "error")
     elif single_messages and len(urls) == 1 and busy:
         flash(_("This URL is already downloading."), "error")
     else:
@@ -677,7 +753,7 @@ def download():
     # "urls" = textarea (one or many); "url" kept for single-URL clients
     urls = parse_urls(request.form.get("urls") or request.form.get("url") or "")
     if not urls:
-        flash(_("Please enter at least one Facebook URL."), "error")
+        flash(_("Please enter at least one Facebook or YouTube URL."), "error")
     elif len(urls) > MAX_BATCH:
         flash(_("Too many URLs ({n}). Max {max} per batch.", n=len(urls), max=MAX_BATCH), "error")
     else:
@@ -729,7 +805,8 @@ def upload_list():
 @app.get("/list-template.json")
 def list_template():
     """Sample list_for_download.json users can fill in."""
-    sample = {"urls": ["https://www.facebook.com/reel/1703420091390637", "https://fb.watch/xxxxxxxx/"]}
+    sample = {"urls": ["https://www.facebook.com/reel/1703420091390637", "https://fb.watch/xxxxxxxx/",
+                       "https://www.youtube.com/watch?v=xxxxxxxxxxx"]}
     resp = app.response_class(json.dumps(sample, indent=2) + "\n", mimetype="application/json")
     resp.headers["Content-Disposition"] = "attachment; filename=list_for_download.json"
     return resp
@@ -755,6 +832,8 @@ def dir_usage(path: str) -> tuple[int, int]:
 def settings():
     db = get_db()
     used, files = dir_usage(DOWNLOAD_DIR)
+    drive_sa = gdrive.service_account_info()
+    pending_rows = db.execute("SELECT * FROM downloads WHERE status = 'success' AND drive_file_id IS NULL").fetchall()
     info = {
         "data_dir": DATA_DIR,
         "download_dir": DOWNLOAD_DIR,
@@ -766,6 +845,9 @@ def settings():
         "thumb_failed": len(THUMB_FAILED),
         "ytdlp": yt_dlp.version.__version__,
         "ffmpeg": shutil.which("ffmpeg") is not None,
+        "drive_sa_found": drive_sa is not None,
+        "drive_sa_email": drive_sa.get("client_email") if drive_sa else None,
+        "drive_pending": sum(1 for r in pending_rows if file_path_for(r)),
     }
     return render_template("settings.html", s=get_settings(), info=info, qualities=QUALITIES,
                            parallel_range=PARALLEL_RANGE, active="settings")
@@ -781,6 +863,64 @@ def settings_save():
     save_settings({"quality": quality, "max_parallel": parallel})
     JOB_SLOTS.set_limit(int(parallel))
     flash(_("Settings saved."), "success")
+    return redirect(url_for("settings"))
+
+
+@app.post("/settings/branding")
+def settings_branding_save():
+    name = request.form.get("site_name", "").strip()[:60]
+    if not name:
+        flash(_("Invalid settings."), "error")
+        return redirect(url_for("settings"))
+    save_settings({"site_name": name})
+    flash(_("Settings saved."), "success")
+    return redirect(url_for("settings"))
+
+
+@app.post("/settings/drive")
+def settings_drive_save():
+    enabled = request.form.get("drive_enabled") == "on"
+    folder_input = request.form.get("drive_folder", "").strip()
+    folder_id = gdrive.extract_folder_id(folder_input) if folder_input else ""
+    if enabled and not folder_id:
+        flash(_("Enter a Google Drive folder link or ID to enable Drive storage."), "error")
+        return redirect(url_for("settings"))
+    save_settings({"drive_enabled": "1" if enabled else "0", "drive_folder": folder_id})
+    flash(_("Settings saved."), "success")
+    return redirect(url_for("settings"))
+
+
+@app.post("/settings/drive-sync")
+def settings_drive_sync():
+    folder_id = get_setting("drive_folder")
+    if not gdrive.is_configured(folder_id):
+        flash(_("Google Drive isn't set up yet: add the service account key file and a folder, then save."), "error")
+        return redirect(url_for("settings"))
+    db = get_db()
+    rows = db.execute("SELECT * FROM downloads WHERE status = 'success' AND drive_file_id IS NULL").fetchall()
+    uploaded = failed = 0
+    for row in rows:
+        path = file_path_for(row)
+        if not path:
+            continue
+        try:
+            result = gdrive.upload_file(path, os.path.basename(path), folder_id)
+        except gdrive.DriveError as exc:
+            print(f"[drive] sync upload failed for {row['id']}: {exc}", file=sys.stderr)
+            failed += 1
+            continue
+        db.execute("UPDATE downloads SET drive_file_id = ?, drive_link = ? WHERE id = ?",
+                   (result.get("id"), result.get("webViewLink"), row["id"]))
+        db.commit()
+        if result.get("id"):
+            os.remove(path)
+        uploaded += 1
+    if uploaded:
+        flash(_n("Uploaded {n} video to Google Drive.", "Uploaded {n} videos to Google Drive.", uploaded), "success")
+    if failed:
+        flash(_n("{n} upload failed; see the server log.", "{n} uploads failed; see the server log.", failed), "error")
+    if not uploaded and not failed:
+        flash(_("Nothing to upload."), "success")
     return redirect(url_for("settings"))
 
 
@@ -942,7 +1082,7 @@ def api_download(item_id):
 def api_start_downloads():
     urls = (request.get_json(silent=True) or {}).get("urls")
     if not isinstance(urls, list) or not urls or not all(isinstance(u, str) for u in urls):
-        return api_error('Expected {"urls": ["https://www.facebook.com/reel/...", ...]}.', 400)
+        return api_error('Expected {"urls": ["https://www.facebook.com/reel/...", "https://www.youtube.com/watch?v=...", ...]}.', 400)
     urls = list(dict.fromkeys(u.strip() for u in urls if u.strip()))
     if not urls or len(urls) > MAX_LIST:
         return api_error(f"Send between 1 and {MAX_LIST} URLs.", 400)
@@ -978,6 +1118,24 @@ def api_page_reels():
     if not urls:
         return jsonify({"urls": [], "message": _("No reels found on that page. It may have none, be private, or require login to view.")})
     return jsonify({"urls": urls[:MAX_BATCH]})
+
+
+@app.post("/api/channel-videos")
+def api_channel_videos():
+    """List the videos in a YouTube channel or playlist (the client shows them so the user can pick which to download)."""
+    channel_url = ((request.get_json(silent=True) or {}).get("channel_url") or "").strip()
+    if not channel_url or not YT_URL_RE.match(channel_url):
+        return api_error(_("Please enter a valid YouTube channel or playlist URL (youtube.com)."), 400)
+    try:
+        urls = find_channel_videos(channel_url)
+    except yt_dlp.utils.DownloadError as exc:
+        return api_error(_("Could not read that channel or playlist: {error}", error=clean_ytdlp_error(exc)), 502)
+    except Exception:  # noqa: BLE001 - network/parse failures: log, report, don't crash the request
+        app.logger.exception("find_channel_videos failed for %r", channel_url)
+        return api_error(_("Could not read that channel or playlist. It may be private or unavailable."), 502)
+    if not urls:
+        return jsonify({"urls": [], "message": _("No videos found in that channel or playlist.")})
+    return jsonify({"urls": urls})
 
 
 def collect_stats() -> dict:
@@ -1082,16 +1240,18 @@ def get_file(item_id):
         flash(_("File not found."), "error")
         return redirect(url_for("index"))
     path = os.path.join(DOWNLOAD_DIR, os.path.basename(row["filename"]))
-    if not os.path.exists(path):
-        flash(_("File was removed from disk."), "error")
-        return redirect(url_for("index"))
-    return send_file(path, as_attachment=True, download_name=row["filename"])
+    if os.path.exists(path):
+        return send_file(path, as_attachment=True, download_name=row["filename"])
+    if row["drive_file_id"]:
+        return drive_proxy(row["drive_file_id"], download_name=row["filename"])
+    flash(_("File was removed from disk."), "error")
+    return redirect(url_for("index"))
 
 
 @app.post("/delete/<int:item_id>")
 def delete(item_id):
     db = get_db()
-    row = db.execute("SELECT filename, status FROM downloads WHERE id = ?", (item_id,)).fetchone()
+    row = db.execute("SELECT filename, status, drive_file_id FROM downloads WHERE id = ?", (item_id,)).fetchone()
     if row and row["status"] == "downloading":
         flash(_("Can't delete while downloading."), "error")
         return back_to_index()
@@ -1106,9 +1266,20 @@ def delete(item_id):
             for p in (path, thumb_path):
                 if p and os.path.exists(p):
                     os.remove(p)
+    if row and row["drive_file_id"]:
+        try:
+            gdrive.delete_file(row["drive_file_id"])
+        except gdrive.DriveError:
+            pass
     db.execute("DELETE FROM downloads WHERE id = ?", (item_id,))
     db.commit()
     return back_to_index()
+
+
+@app.template_filter("platform")
+def platform_filter(url):
+    """'YouTube' or 'Facebook', for a download's source link."""
+    return "YouTube" if YT_URL_RE.match(url) else "Facebook"
 
 
 @app.template_filter("filesize")

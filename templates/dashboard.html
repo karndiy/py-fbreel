@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ _('Dashboard') }} · Reel Downloader{% endblock %}
+{% block title %}{{ _('Dashboard') }} · {{ site_name }}{% endblock %}
 
 {% block styles %}
     .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 12px; margin-bottom: 22px; }
@@ -90,10 +90,10 @@
       {% if recent %}
         <div class="mini">
           {% for v in recent %}
-            <a href="{{ url_for('play', item_id=v.id) }}" title="{{ v.title or _('Facebook Reel') }}">
+            <a href="{{ url_for('play', item_id=v.id) }}" title="{{ v.title or _('Video') }}">
               <img src="{{ url_for('thumb', item_id=v.id) }}" alt="" loading="lazy"
                    data-video="{{ url_for('stream', item_id=v.id) }}#t=1" onerror="thumbFallback(this)">
-              <span class="cap">{{ v.title or _('Facebook Reel') }}</span>
+              <span class="cap">{{ v.title or _('Video') }}</span>
             </a>
           {% endfor %}
         </div>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ _('Videos') }} · Reel Downloader{% endblock %}
+{% block title %}{{ _('Videos') }} · {{ site_name }}{% endblock %}
 
 {% block styles %}
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
@@ -70,7 +70,7 @@
             <span class="size">{{ v.filesize | filesize }}</span>
           </div>
           <div class="meta">
-            <div class="t">{{ v.title or _('Facebook Reel') }}</div>
+            <div class="t">{{ v.title or _('Video') }}</div>
             <div class="muted">{{ v.created_at[:10] }}</div>
           </div>
         </a>

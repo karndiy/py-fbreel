@@ -71,7 +71,7 @@ def test_manual_sections_match_across_languages():
         html = open(os.path.join(ROOT, "templates", "manual", f"{lang}.html"), encoding="utf-8").read()
         ids[lang] = re.findall(r'<section id="([\w-]+)"', html)
         assert all(f'href="#{i}"' in html for i in ids[lang])
-    assert ids["en"] == ids["th"] == ids["zh"] and len(ids["en"]) == 13
+    assert ids["en"] == ids["th"] == ids["zh"] and len(ids["en"]) == 14
 
 
 # ---------- Language switching ----------
@@ -137,7 +137,7 @@ def test_all_pages_render_translated(client, lang, path):
 def test_flash_messages_translated(client):
     client.get("/lang/th")
     html = client.post("/download", data={"urls": ""}, follow_redirects=True).data.decode()
-    assert load("th")["Please enter at least one Facebook URL."] in html
+    assert load("th")["Please enter at least one Facebook or YouTube URL."] in html
     client.get("/lang/zh")
     html = client.post("/cancel/999", follow_redirects=True).data.decode()
     assert load("zh")["Nothing to cancel: that download already finished."] in html
